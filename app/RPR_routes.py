@@ -3047,7 +3047,9 @@ def wrp_access_certificate():
     ManagementCA = ejbca.managementCA
 
     trustCA= getTrustManagerOfCACertificate(ManagementCA)
-    
+    if trustCA is None:
+        return error_server("EJBCA Management CA certificate is not available.")
+
     response = http_post_requests_with_custom_ssl_context(ManagementCA, clientP12ArchiveFilepath, clientP12ArchivePassword, postUrl,certificateRequestBody, headers)
 
     response = response.json()
@@ -3765,7 +3767,9 @@ def wrp_access_certificate_error():
     ManagementCA = ejbca.managementCA
 
     trustCA= getTrustManagerOfCACertificate(ManagementCA)
-    
+    if trustCA is None:
+        return error_server("EJBCA Management CA certificate is not available.")
+
     response = http_post_requests_with_custom_ssl_context(ManagementCA, clientP12ArchiveFilepath, clientP12ArchivePassword, postUrl,certificateRequestBody, headers)
 
     response = response.json()

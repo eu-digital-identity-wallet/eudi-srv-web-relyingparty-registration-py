@@ -4,7 +4,12 @@
 
 ### Changed
 - The `intermediary` object of the WRPRC now uses `name` instead of `sname` for the intermediary's name (EC errata #679). Breaking change for consumers that read `intermediary.sname`.
+- The Management CA environment variable is now `MANAGEMENT_CA` in the code and in `docker/docker-compose.yml` (the code read `managementCA` and the compose file set `MANAGMENT_CA`). Breaking change: deployments must rename the variable.
+- README: new Deploy section (files to copy by hand, database creation, required environment variables); `EJBCA_URL` corrected to `CA_HOST`.
 
+### Fixed
+- Requests for Age Verification (`AV`) access certificates failed because `avCertificateProfile` and `avEndEntityProfile` were missing from the EJBCA configuration. They are back, read from `AV_CERTIFICATE_PROFILE` and `AV_END_ENTITY_PROFILE` (defaults: `mDL_Reader_Auth_AgeV_ISO_18013-7`, `IACA_AgeV-mdocReader_ISO-18013-7`).
+- `/wallet_rp/certificate` and `/wallet_rp/certificate_error` crashed with `UnboundLocalError` when the EJBCA Management CA file was missing or invalid. They now answer HTTP 500 with a JSON error, before EJBCA is called.
 ---
 
 ## [0.2.2]

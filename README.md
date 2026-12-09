@@ -191,6 +191,32 @@ cd docker
 docker-compose down
 ````
 
+## Deploy
+
+### Files that are not in the repository
+
+The following runtime files are listed in [.gitignore](.gitignore) (`app/EJBCA`, `app/certs`, `*.pem`, `*.p12`) and are **not** deployed with the code. Copy them by hand to the target machine (or to the directories mounted as volumes in [docker-compose.yml](docker/docker-compose.yml)):
+
++ `app/EJBCA/`
+  + the client PKCS#12 keystore used to authenticate to EJBCA (`CLIENTP12_ARCHIVE_FILEPATH`);
+  + the EJBCA Management CA certificate in PEM format (`MANAGEMENT_CA`). If this file is missing or invalid, the certificate endpoints (`/wallet_rp/certificate`, `/wallet_rp/certificate_error`) answer with HTTP 500;
+  + the private key and certificate used to sign the WRPRC (`WRPRC_PRIVATE_KEY`, `WRPRC_CERTIFICATE`) and, if used, the intermediate certificate (`WRPRC_INTERMEDIATE_CERTIFICATE`).
++ The trusted CA certificates used to validate the PID presentation at login, in the directory set by `TRUSTED_CAS_PATH` (`app/certs` in docker-compose). The application does not start if this directory does not exist.
+
+### New database
+
+Create the database with [app/relying_party_reg.sql](app/relying_party_reg.sql). The script starts with `CREATE DATABASE IF NOT EXISTS wrp` and `USE wrp`: either remove those two lines and run the script against a database you have already created, or replace `wrp` with the name set in `DB_NAME`.
+
+### Required environment variables
+
+These variables have no usable default and must be set on every deployment (see [Configuration](#configuration) for their description):
+
++ EJBCA: `CA_HOST`, `CLIENTP12_ARCHIVE_FILEPATH`, `CLIENTP12_ARCHIVE_PASSWORD`, `MANAGEMENT_CA`, `EJBCA_USERNAME`, `EJBCA_PASSWORD`, `CERTIFICATE_PROFILE_NAME`, `END_ENTITY_PROFILE_NAME`
++ Status List: `URL_STATUSLIST`, `STATUSLIST_API_KEY`
++ Signer: `SCA_SIGNER_URL`
++ Database: `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` (their defaults are only for local development)
++ Service: `SERVICE_URL`, `TRUSTED_CAS_PATH`
+
 ## Configuration
 
 The Web Relying Party Registration application can be configured using the following environment variables:
@@ -240,8 +266,8 @@ Description: Password of Database user
 Variable: `DB_NAME`<br>
 Description: Name of Database
 
-Variable: `EJBCA_URL`<br>
-Description: EJBCA URL
+Variable: `CA_HOST`<br>
+Description: EJBCA host (without `https://`), e.g. `ejbca.example.org:8443`
 
 Variable: `CLIENTP12_ARCHIVE_FILEPATH`<br>
 Description: Client P12 file to acess EJBCA
@@ -263,6 +289,12 @@ Description: Name of the profile defined in the EJBCA application
 
 Variable: `END_ENTITY_PROFILE_NAME`<br>
 Description: Name of the End Entity Profile defined in the EJBCA application
+
+Variable: `AV_CERTIFICATE_PROFILE`<br>
+Description: Name of the Certificate Profile defined in the EJBCA application for Age Verification (`AV`) certificates. Default: `mDL_Reader_Auth_AgeV_ISO_18013-7`
+
+Variable: `AV_END_ENTITY_PROFILE`<br>
+Description: Name of the End Entity Profile defined in the EJBCA application for Age Verification (`AV`) certificates. Default: `IACA_AgeV-mdocReader_ISO-18013-7`
 
 
 ## Workflow and Endpoints

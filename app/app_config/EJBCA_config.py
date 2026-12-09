@@ -33,13 +33,16 @@ class EJBCA_Config:
     cahost=os.getenv("CA_HOST")
     clientP12ArchiveFilepath=os.getenv("CLIENTP12_ARCHIVE_FILEPATH")
     clientP12ArchivePassword=os.getenv("CLIENTP12_ARCHIVE_PASSWORD")
-    managementCA=os.getenv("managementCA")
+    managementCA=os.getenv("MANAGEMENT_CA")
 
     # Endpoint:
     endpoint= "/certificate/pkcs10enroll"
     # Values required by the endpoint "/pkcs10enroll":
     certificateProfileName= os.getenv("CERTIFICATE_PROFILE_NAME")
     endEntityProfileName= os.getenv("END_ENTITY_PROFILE_NAME")
+    # Profiles used for the Age Verification ("AV") country code:
+    avCertificateProfile= os.getenv("AV_CERTIFICATE_PROFILE", "mDL_Reader_Auth_AgeV_ISO_18013-7")
+    avEndEntityProfile= os.getenv("AV_END_ENTITY_PROFILE", "IACA_AgeV-mdocReader_ISO-18013-7")
 
 
     username=os.getenv("EJBCA_USERNAME")

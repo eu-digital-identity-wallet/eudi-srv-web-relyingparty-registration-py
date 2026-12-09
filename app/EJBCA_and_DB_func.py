@@ -114,30 +114,32 @@ def getJsonBody(certificateRequest, certificateAuthorityName, countryName):
     return payload
 
 def getTrustManagerOfCACertificate(ManagementCA):
+    """Load the EJBCA Management CA certificate (PEM) from the path in MANAGEMENT_CA.
 
-    try:         
-        with open(ManagementCA) as pem_file:
+    Returns None when the path is not configured, the file does not exist or it is
+    not a valid PEM certificate; the caller must answer with an error in that case.
+    """
+    extra = {'code':'-'}
 
+    if not ManagementCA:
+        logger.error("TrustedCA Error: MANAGEMENT_CA is not configured.", extra=extra)
+        return None
+
+    try:
+        with open(ManagementCA, "rb") as pem_file:
             pem_data = pem_file.read()
-
-            pem_data=pem_data.encode()
-
-            certificate = x509.load_pem_x509_certificate(pem_data, default_backend())
-
     except FileNotFoundError as e:
-        extra = {'code':'-'} 
         logger.error(f"TrustedCA Error: file not found.\n {e}", extra=extra)
-        print(f"TrustedCA Error: file not found.\n {e}")
-    except json.JSONDecodeError as e:
-        extra = {'code':'-'} 
-        logger.error(f"TrustedCA Error: Metadata Unable to decode JSON.\n {e}", extra=extra)
-        print(f"TrustedCA Error: Metadata Unable to decode JSON.\n {e}")
-    except Exception as e:
-        extra = {'code':'-'} 
-        logger.error(f"TTrustedCA Error: An unexpected error occurred.\n {e}rustedCA Error: file not found.\n {e}", extra=extra)
-        print(f"TrustedCA Error: An unexpected error occurred.\n {e}")
+        return None
+    except OSError as e:
+        logger.error(f"TrustedCA Error: unable to read the file.\n {e}", extra=extra)
+        return None
 
-    return certificate
+    try:
+        return x509.load_pem_x509_certificate(pem_data, default_backend())
+    except ValueError as e:
+        logger.error(f"TrustedCA Error: {ManagementCA} is not a valid PEM certificate.\n {e}", extra=extra)
+        return None
 
 def http_post_requests_with_custom_ssl_context(trust_manager, key_manager_filepath, key_manager_password, url, json_body, headers):
 
