@@ -9,6 +9,7 @@ import json
 import logging
 from datetime import datetime, timedelta, timezone
 
+import cbor2
 import pytest
 import requests
 from cryptography import x509
@@ -213,6 +214,12 @@ def signed_claims(services):
     return json.loads(base64.b64decode(body["documents"][1]["document"]))
 
 
+def signed_cbor_claims(services):
+    """The CBOR claims sent to obtain_signed_doc."""
+    body = json.loads(services.called("obtain_signed_doc")[0]["data"])
+    return cbor2.loads(base64.b64decode(body["documents"][0]["document"]))
+
+
 def assert_error(response, code, message=None):
     assert response.status_code == code, response.get_data(as_text=True)
     body = response.get_json()
@@ -258,6 +265,52 @@ def test_certificate_is_issued_signed_and_stored(client, services, wrprc_key, fa
     assert inserted["user_id"] == 7
 
     assert [kwargs["timeout"] for _, kwargs in services.calls] == [routes.EXTERNAL_HTTP_TIMEOUT] * 3
+
+
+def test_single_valued_claims_are_strings_in_json_and_cbor(client, services, fake_db, monkeypatch):
+    """EC errata #679: sub_ln, support_uri and supervisory_authority email/phone are
+    single JSON strings, and the intermediary's name is in intermediary.name."""
+    fake_db["legal_entity"][0]["LegalPerson"]["legalName"] = ["Test Lda", "Test Limited"]
+    fake_db["wrp_service"][0]["supportURI"] = ["https://rp.test/support", "https://rp.test/help"]
+    fake_db["wrp"][0]["SupervisoryAuthority"] = {
+        "email": ["dpa@sa.test", "info@sa.test"],
+        "phone": ["+351 210 000 000", "+351 210 000 001"],
+        "formURI": ["https://sa.test/form"],
+    }
+
+    intermediary_service = {
+        "wrp_service_id": 51,
+        "wrp_id": 31,
+        "wrp_service_trade_name": "Intermediary Service",
+    }
+    db = routes.db
+    monkeypatch.setattr(db, "check_wrp_service", lambda wrp_service_id: 7)
+    monkeypatch.setattr(db, "get_wrp_intermediary", lambda intermediary_id: [21])
+    monkeypatch.setattr(
+        db, "get_wrp_service_id",
+        lambda wrp_service_id: [intermediary_service] if wrp_service_id == 51 else fake_db["wrp_service"],
+    )
+
+    body = dict(request_body("/intended_use/certificate"), intermediary_id=51)
+    response = client.post("/intended_use/certificate", json=body)
+
+    assert response.status_code == 200, response.get_data(as_text=True)
+
+    for claims in (signed_claims(services), signed_cbor_claims(services)):
+        assert claims["sub_ln"] == "Test Lda"
+        assert claims["support_uri"] == "https://rp.test/support"
+        assert claims["supervisory_authority"]["email"] == "dpa@sa.test"
+        assert claims["supervisory_authority"]["phone"] == "+351 210 000 000"
+        assert claims["intermediary"] == {"sub": "VATPT-123456789", "name": "Intermediary Service"}
+
+        for value in (
+            claims["sub_ln"],
+            claims["support_uri"],
+            claims["supervisory_authority"]["email"],
+            claims["supervisory_authority"]["phone"],
+            claims["intermediary"]["name"],
+        ):
+            assert isinstance(value, str)
 
 
 def test_certificate_error_signs_then_alters_the_claims(client, services, fake_db):

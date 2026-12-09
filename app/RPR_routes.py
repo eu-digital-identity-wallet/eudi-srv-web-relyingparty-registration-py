@@ -3548,7 +3548,7 @@ def build_wrprc_payload(subject, iat, public_body):
 
         json_payload["intermediary"] = {
             "sub": entity_sub(legal_entity_intermediary, "Intermediary Legal Entity"),
-            "sname": rp_intermediary["wrp_service_trade_name"]
+            "name": rp_intermediary["wrp_service_trade_name"]
         }
 
     return json_payload

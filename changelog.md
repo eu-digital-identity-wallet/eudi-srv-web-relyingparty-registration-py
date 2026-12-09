@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+- The `intermediary` object of the WRPRC now uses `name` instead of `sname` for the intermediary's name (EC errata #679). Breaking change for consumers that read `intermediary.sname`.
+
+---
+
 ## [0.2.2]
 
 21 Jul 2026
