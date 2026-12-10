@@ -50,7 +50,7 @@ services:
       #EJBCA Settings
       CA_HOST: 
       CLIENTP12_ARCHIVE_FILEPATH: '/app/EJBCA/namefile.p12'
-      MANAGMENT_CA: '/app/EJBCA/namefile.pem'
+      MANAGEMENT_CA: '/app/EJBCA/namefile.pem'
       CLIENTP12_ARCHIVE_PASSWORD: 
       EJBCA_USERNAME: 
       EJBCA_PASSWORD: 

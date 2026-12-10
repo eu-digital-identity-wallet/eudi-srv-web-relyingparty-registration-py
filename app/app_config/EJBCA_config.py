@@ -33,13 +33,16 @@ class EJBCA_Config:
     cahost=os.getenv("CA_HOST")
     clientP12ArchiveFilepath=os.getenv("CLIENTP12_ARCHIVE_FILEPATH")
     clientP12ArchivePassword=os.getenv("CLIENTP12_ARCHIVE_PASSWORD")
-    managementCA=os.getenv("managementCA")
+    managementCA=os.getenv("MANAGEMENT_CA")
 
     # Endpoint:
-    endpoint= "/certificate/pkcs10enroll/certificate/pkcs10enroll"
+    endpoint= "/certificate/pkcs10enroll"
     # Values required by the endpoint "/pkcs10enroll":
     certificateProfileName= os.getenv("CERTIFICATE_PROFILE_NAME")
     endEntityProfileName= os.getenv("END_ENTITY_PROFILE_NAME")
+    # Profiles used for the Age Verification ("AV") country code:
+    avCertificateProfile= os.getenv("AV_CERTIFICATE_PROFILE", "mDL_Reader_Auth_AgeV_ISO_18013-7")
+    avEndEntityProfile= os.getenv("AV_END_ENTITY_PROFILE", "IACA_AgeV-mdocReader_ISO-18013-7")
 
 
     username=os.getenv("EJBCA_USERNAME")
@@ -47,13 +50,13 @@ class EJBCA_Config:
     includeChain= True
 
     countries={
-      "CZ":"PID Issuer CA - CZ 02",
-      "EE":"PID Issuer CA - EE 02",
-      "EU":"PID Issuer CA - EU 02",
-      "LU":"PID Issuer CA - LU 02",
-      "NL":"PID Issuer CA - NL 02",
-      "PT":"PID Issuer CA - PT 02",
-      "UT":"PID Issuer CA - UT 02",
+      "CZ":"WRPAC Issuer CA - CZ 01",
+      "EE":"WRPAC Issuer CA - EE 01",
+      "EU":"WRPAC Issuer CA - EU 01",
+      "LU":"WRPAC Issuer CA - LU 01",
+      "NL":"WRPAC Issuer CA - NL 01",
+      "PT":"WRPAC Issuer CA - PT 01",
+      "UT":"WRPAC Issuer CA - UT 01",
       "AV":"Age Verification Issuer CA 01"
     }
 

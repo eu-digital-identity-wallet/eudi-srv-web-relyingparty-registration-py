@@ -82,6 +82,25 @@ paths:
         `/getpidoid4vp` endpoint to retrieve the authenticated user's
         `hash_pid`.
 
+        ### Polling
+
+        While the Wallet has not yet presented the PID, the endpoint answers
+        **202** (`status: pending`): the client should poll again after a short
+        interval.
+
+        The verifier answers the same way for a presentation that has expired
+        without being presented, so the client must limit polling to the
+        presentation's lifetime (the verifier's `VERIFIER_MAXAGE`) and then
+        start a new flow at `/authentication`.
+
+        | Status | Meaning |
+        |--------|---------|
+        | 200 | The PID was presented. |
+        | 202 | Not yet presented (or expired without being presented): poll again. |
+        | 400 | `presentation_id` is missing. |
+        | 404 | `presentation_id` is unknown or no longer exists at the verifier. |
+        | 502 | The verifier is unreachable, timed out or answered with an error. |
+
         ### Request Parameters
 
         | Parameter | Description |
@@ -112,16 +131,54 @@ paths:
                         type: string
                         example: Success
 
-        "500":
-          description: Error during authorization request
+        "202":
+          description: |
+            The Wallet has not yet presented the PID, or the presentation expired
+            without being presented. Poll again, within the presentation's lifetime.
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                    example: "500"
+                $ref: "#/components/schemas/PresentationPending"
+
+        "400":
+          description: Missing presentation_id
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                status: error
+                code: 400
+                message: Missing presentation_id
+
+        "404":
+          description: Unknown presentation_id, or no longer stored by the verifier
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                status: error
+                code: 404
+                message: Invalid or expired presentation_id
+
+        "502":
+          description: The verifier is unreachable, timed out or answered with an error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                unavailable:
+                  value:
+                    status: error
+                    code: 502
+                    message: Verifier unavailable
+                error:
+                  value:
+                    status: error
+                    code: 502
+                    message: Verifier error
 
   /getpidoid4vp:
     post:
@@ -191,6 +248,48 @@ paths:
                     type: string
                     example: Missing presentation_id
 
+        "404":
+          description: Unknown presentation_id, or no longer stored by the verifier
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                status: error
+                code: 404
+                message: Invalid or expired presentation_id
+
+        "409":
+          description: |
+            The Wallet has not yet presented the PID (or the presentation expired
+            without being presented). Wait for `/pid_authorization` to answer 200.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                status: error
+                code: 409
+                message: Presentation not yet submitted
+
+        "502":
+          description: The verifier is unreachable, timed out or answered with an error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                unavailable:
+                  value:
+                    status: error
+                    code: 502
+                    message: Verifier unavailable
+                error:
+                  value:
+                    status: error
+                    code: 502
+                    message: Verifier error
+
   /law/create:
     post:
       summary: Create Law
@@ -251,46 +350,40 @@ paths:
                           - contract
 
       responses:
-        "200":
+        "201":
           description: Law created successfully
           content:
             application/json:
               schema:
                 type: object
                 properties:
+                  status:
+                    type: string
+                    example: success
+                  code:
+                    type: integer
+                    example: 201
                   message:
                     type: string
                     example: Law created successfully
                   data:
-                    type: array
-                    items:
-                      type: integer
-                    example:
-                      - 1
-                      - 2
-                      - 3
+                    type: object
+                    properties:
+                      Law ids:
+                        type: array
+                        items:
+                          type: integer
+                        example: [1, 2]
 
         "400":
-          description: Invalid input or missing fields
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  message:
-                    type: string
-                    example: Missing required fields
+          $ref: "#/components/responses/CreateBadRequest"
 
-        "401":
-          description: Invalid hash_pid
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  message:
-                    type: string
-                    example: Invalid hash_pid
+        "409":
+          $ref: "#/components/responses/CreateConflict"
+
+        "500":
+          $ref: "#/components/responses/CreateServerError"
+
   /law/list:
     post:
       summary: List Laws
@@ -435,31 +528,39 @@ paths:
                         example: [1, 2]
 
       responses:
-        "200":
+        "201":
           description: Legal Person created successfully
           content:
             application/json:
               schema:
                 type: object
                 properties:
+                  status:
+                    type: string
+                    example: success
+                  code:
+                    type: integer
+                    example: 201
                   message:
                     type: string
                     example: Legal Person created successfully
                   data:
-                    type: array
-                    items:
-                      type: integer
-                    example: [1, 2]
+                    type: object
+                    properties:
+                      Legal Person ids:
+                        type: array
+                        items:
+                          type: integer
+                        example: [1, 2]
 
         "400":
-          description: Invalid input or missing fields
+          $ref: "#/components/responses/CreateBadRequest"
 
-        "401":
-          description: Invalid hash_pid
+        "409":
+          $ref: "#/components/responses/CreateConflict"
 
-        "403":
-          description: Law or Legal Person does not belong to user
-
+        "500":
+          $ref: "#/components/responses/CreateServerError"
 
   /legal_person/list:
     post:
@@ -555,34 +656,6 @@ paths:
         | `law_ids` | array<integer> | List of Law identifiers to associate. Every Law must belong to the authenticated user and must already exist. |
       tags:
         - Legal Person
-      parameters:
-        - in: body
-          name: body
-          required: true
-          schema:
-            type: object
-            required:
-              - hash_pid
-              - legal_person_id
-              - law_ids
-            properties:
-              hash_pid:
-                type: string
-                example: "abc123hash"
-                description: Authenticated user session identifier.
-
-              legal_person_id:
-                type: integer
-                example: 1
-                description: Identifier of the Legal Person to update.
-
-              law_ids:
-                type: array
-                description: List of Law identifiers to associate with the Legal Person.
-                items:
-                  type: integer
-                example: [1, 2]
-
       requestBody:
         required: true
         content:
@@ -651,34 +724,6 @@ paths:
       tags:
         - Legal Person
       
-      parameters:
-        - in: body
-          name: body
-          required: true
-          schema:
-            type: object
-            required:
-              - hash_pid
-              - legal_person_id
-              - law_ids
-            properties:
-              hash_pid:
-                type: string
-                example: "abc123hash"
-                description: Authenticated user session identifier.
-
-              legal_person_id:
-                type: integer
-                example: 1
-                description: Identifier of the Legal Person to update.
-
-              law_ids:
-                type: array
-                description: List of Law identifiers to remove from the Legal Person.
-                items:
-                  type: integer
-                example: [1]
-
       requestBody:
         required: true
         content:
@@ -742,39 +787,6 @@ paths:
         | `givenName` | string | Given name(s) of the Natural Person. |
       tags:
         - Natural Person
-      parameters:
-        - in: body
-          name: body
-          required: true
-          schema:
-            type: object
-            required:
-              - hash_pid
-              - naturalPerson
-            properties:
-              hash_pid:
-                type: string
-                example: "abc123hash"
-                description: Authenticated user session identifier.
-
-              naturalPerson:
-                type: array
-                description: Collection of Natural Person objects as defined in the TS5 specification.
-                items:
-                  type: object
-                  required:
-                    - familyName
-                    - givenName
-                  properties:
-                    familyName:
-                      type: string
-                      description: Family name of the Natural Person as defined in the TS5 specification.
-                      example: "Doe"
-
-                    givenName:
-                      type: string
-                      description: Given name(s) of the Natural Person as defined in the TS5 specification.
-                      example: "John"
       requestBody:
         required: true
         content:
@@ -816,27 +828,39 @@ paths:
                         example: "Porto"
 
       responses:
-        "200":
+        "201":
           description: Natural Person created successfully
           content:
             application/json:
               schema:
                 type: object
                 properties:
+                  status:
+                    type: string
+                    example: success
+                  code:
+                    type: integer
+                    example: 201
                   message:
                     type: string
                     example: Natural Person created successfully
                   data:
-                    type: array
-                    items:
-                      type: integer
-                    example: [1, 2]
+                    type: object
+                    properties:
+                      Natural Person ids:
+                        type: array
+                        items:
+                          type: integer
+                        example: [1, 2]
 
         "400":
-          description: Invalid input or missing fields
+          $ref: "#/components/responses/CreateBadRequest"
 
-        "401":
-          description: Invalid hash_pid
+        "409":
+          $ref: "#/components/responses/CreateConflict"
+
+        "500":
+          $ref: "#/components/responses/CreateServerError"
 
   /natural_person/list:
     post:
@@ -854,19 +878,6 @@ paths:
         | `hash_pid` | Authenticated user session identifier. |
       tags:
         - Natural Person
-      parameters:
-        - in: body
-          name: body
-          required: true
-          schema:
-            type: object
-            required:
-              - hash_pid
-            properties:
-              hash_pid:
-                type: string
-                example: "abc123hash"
-                description: Authenticated user session identifier.
       requestBody:
         required: true
         content:
@@ -990,30 +1001,39 @@ paths:
                           - "http://data.europa.eu/eudi/id/Excise"
 
       responses:
-        "200":
+        "201":
           description: Identifier created successfully
           content:
             application/json:
               schema:
                 type: object
                 properties:
+                  status:
+                    type: string
+                    example: success
+                  code:
+                    type: integer
+                    example: 201
                   message:
                     type: string
                     example: Identifier created successfully
                   data:
-                    type: array
-                    items:
-                      type: integer
-                    example: [1, 2]
+                    type: object
+                    properties:
+                      Identifier ids:
+                        type: array
+                        items:
+                          type: integer
+                        example: [1, 2]
 
         "400":
-          description: Invalid input or missing fields
+          $ref: "#/components/responses/CreateBadRequest"
 
-        "401":
-          description: Invalid hash_pid
+        "409":
+          $ref: "#/components/responses/CreateConflict"
 
-        "403":
-          description: Invalid identifier type
+        "500":
+          $ref: "#/components/responses/CreateServerError"
 
   /identifier/list:
     post:
@@ -1114,7 +1134,7 @@ paths:
         | `natural_person_id` | integer | Identifier of the associated Natural Person. |
         | `identifiers` | array<integer> | References to previously created Identifier objects. |
         | `country` | string | ISO 3166-1 alpha-2 country code of an EU Member State. |
-        | `postalAddress` | array<object> | Postal address information. |
+        | `postalAddress` | array<string> | Postal address information. |
         | `email` | array<string> | Contact email address(es). |
         | `phone` | array<string> | Contact phone number(s). |
         | `infoURI` | array<string> | URI(s) containing additional information about the Legal Entity. |
@@ -1191,31 +1211,39 @@ paths:
                         example: ["https://example.com"]
 
       responses:
-        "200":
-          description: Legal Entity created successfully
+        "201":
+          description: Legal Entity created successfully.
           content:
             application/json:
               schema:
                 type: object
                 properties:
+                  status:
+                    type: string
+                    example: success
+                  code:
+                    type: integer
+                    example: 201
                   message:
                     type: string
-                    example: Legal Entity created successfully
+                    example: Legal Entity created successfully.
                   data:
-                    type: array
-                    items:
-                      type: integer
-                    example: [1]
+                    type: object
+                    properties:
+                      Legal Entity ids:
+                        type: array
+                        items:
+                          type: integer
+                        example: [1]
 
         "400":
-          description: Invalid input or missing fields
+          $ref: "#/components/responses/CreateBadRequest"
 
-        "401":
-          description: Invalid hash_pid
+        "409":
+          $ref: "#/components/responses/CreateConflict"
 
-        "403":
-          description: Resource does not belong to user
-
+        "500":
+          $ref: "#/components/responses/CreateServerError"
 
   /legal_entity/list:
     post:
@@ -1305,33 +1333,6 @@ paths:
         | `legal_entity_id` | Identifier of the Legal Entity to update. |
         | `identifier_ids` | List of Identifier IDs to associate with the Legal Entity. |
 
-      parameters:
-        - in: body
-          name: body
-          required: true
-          schema:
-            type: object
-            required:
-              - hash_pid
-              - legal_entity_id
-              - identifier_ids
-            properties:
-              hash_pid:
-                type: string
-                description: Authenticated user session identifier.
-                example: "abc123hash"
-
-              legal_entity_id:
-                type: integer
-                description: Identifier of the Legal Entity to update.
-                example: 1
-
-              identifier_ids:
-                type: array
-                description: List of existing Identifier IDs to associate with the Legal Entity.
-                items:
-                  type: integer
-                example: [1, 2]
       tags:
         - Legal Entity
 
@@ -1396,33 +1397,6 @@ paths:
         | `legal_entity_id` | Identifier of the Legal Entity to update. |
         | `identifier_ids` | List of Identifier IDs to remove from the Legal Entity. |
 
-      parameters:
-        - in: body
-          name: body
-          required: true
-          schema:
-            type: object
-            required:
-              - hash_pid
-              - legal_entity_id
-              - identifier_ids
-            properties:
-              hash_pid:
-                type: string
-                description: Authenticated user session identifier.
-                example: "abc123hash"
-
-              legal_entity_id:
-                type: integer
-                description: Identifier of the Legal Entity to update.
-                example: 1
-
-              identifier_ids:
-                type: array
-                description: List of Identifier IDs to remove from the Legal Entity.
-                items:
-                  type: integer
-                example: [1, 2]
       tags:
         - Legal Entity
 
@@ -1538,30 +1512,39 @@ paths:
                         description: Type depends on intention (wrp or intended_use)
 
       responses:
-        "200":
+        "201":
           description: Policy created successfully
           content:
             application/json:
               schema:
                 type: object
                 properties:
+                  status:
+                    type: string
+                    example: success
+                  code:
+                    type: integer
+                    example: 201
                   message:
                     type: string
                     example: Policy created successfully
                   data:
-                    type: array
-                    items:
-                      type: integer
-                    example: [1, 2]
+                    type: object
+                    properties:
+                      Policy ids:
+                        type: array
+                        items:
+                          type: integer
+                        example: [1, 2]
 
         "400":
-          description: Invalid input or missing fields
+          $ref: "#/components/responses/CreateBadRequest"
 
-        "401":
-          description: Invalid hash_pid
+        "409":
+          $ref: "#/components/responses/CreateConflict"
 
-        "403":
-          description: Invalid policy type or intention
+        "500":
+          $ref: "#/components/responses/CreateServerError"
 
   /policy/list:
     post:
@@ -1603,32 +1586,35 @@ paths:
               schema:
                 type: object
                 properties:
+                  status:
+                    type: string
+                    example: success
+                  code:
+                    type: integer
+                    example: 200
                   message:
                     type: string
-                    example: Policies retrieved successfully
-                  policy:
-                    type: array
-                    items:
-                      type: object
-                      properties:
-                        id:
-                          type: integer
-                          example: 1
-                        policyURI:
-                          type: string
-                          example: "https://example.com/privacy-policy"
-                        type:
-                          type: string
-                          example: "PRIVACY_POLICY"
-                        intention:
-                          type: string
-                          example: "wrp"
+                    example: Policies retrieved successfully.
+                  data:
+                    type: object
+                    properties:
+                      policy:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            policy_id:
+                              type: integer
+                              example: 1
+                            policy_uri:
+                              type: string
+                              example: "https://example.com/privacy-policy"
+                            type:
+                              type: string
+                              example: "PRIVACY_POLICY"
 
         "400":
-          description: Invalid input or missing fields
-
-        "401":
-          description: Invalid hash_pid
+          description: Invalid or missing JSON body, missing fields or invalid hash_pid
 
 
   /provider/create:
@@ -1656,57 +1642,6 @@ paths:
         | `x5c` | array<string> | Optional X.509 certificate chain associated with the Provider. |
       tags:
         - Provider
-      parameters:
-        - in: body
-          name: body
-          required: true
-          schema:
-            type: object
-            required:
-              - hash_pid
-              - provider
-            properties:
-              hash_pid:
-                type: string
-                example: "abc123hash"
-                description: Authenticated user session identifier.
-
-              provider:
-                type: array
-                description: Collection of Provider objects as defined in the TS5 specification.
-                items:
-                  type: object
-                  required:
-                    - legalEntityId
-                    - providerType
-                    - policy_id
-                  properties:
-                    legalEntityId:
-                      type: integer
-                      description: Identifier of the Legal Entity associated with the Provider. The Legal Entity must belong to the authenticated user.
-                      example: 1
-
-                    providerType:
-                      type: string
-                      description: Provider type defined by the TS5 specification.
-                      example: "WALLET_PROVIDER"
-
-                    policy_id:
-                      type: array
-                      description: List of Policy IDs associated with the Provider. All policies must belong to the authenticated user and have intention `wrp`.
-                      items:
-                        type: integer
-                      example: [1, 2]
-
-                    x5c:
-                      type: array
-                      description: Optional X.509 certificate chain encoded as Base64.
-                      items:
-                        type: string
-                      example:
-                        - "MIIC...base64cert1"
-                        - "MIIC...base64cert2"
-
       requestBody:
         required: true
         content:
@@ -1756,31 +1691,39 @@ paths:
                           - "MIIC...base64cert2"
 
       responses:
-        "200":
+        "201":
           description: Provider created successfully
           content:
             application/json:
               schema:
                 type: object
                 properties:
+                  status:
+                    type: string
+                    example: success
+                  code:
+                    type: integer
+                    example: 201
                   message:
                     type: string
                     example: Provider created successfully
                   data:
-                    type: array
-                    items:
-                      type: integer
-                    example: [1]
+                    type: object
+                    properties:
+                      Provider ids:
+                        type: array
+                        items:
+                          type: integer
+                        example: [1]
 
         "400":
-          description: Invalid input or missing fields
+          $ref: "#/components/responses/CreateBadRequest"
 
-        "401":
-          description: Invalid hash_pid
+        "409":
+          $ref: "#/components/responses/CreateConflict"
 
-        "403":
-          description: Resource does not belong to user or invalid policy type
-
+        "500":
+          $ref: "#/components/responses/CreateServerError"
 
   /provider/list:
     post:
@@ -1797,20 +1740,6 @@ paths:
         | `hash_pid` | Authenticated user session identifier. |
       tags:
         - Provider
-      parameters:
-        - in: body
-          name: body
-          required: true
-          schema:
-            type: object
-            required:
-              - hash_pid
-            properties:
-              hash_pid:
-                type: string
-                example: "abc123hash"
-                description: Authenticated user session identifier.
-
       requestBody:
         required: true
         content:
@@ -1883,34 +1812,6 @@ paths:
         | `policy_ids` | List of Policy identifiers to associate with the Provider. |
       tags:
         - Provider
-      parameters:
-        - in: body
-          name: body
-          required: true
-          schema:
-            type: object
-            required:
-              - hash_pid
-              - provider_id
-              - policy_ids
-            properties:
-              hash_pid:
-                type: string
-                example: "abc123hash"
-                description: Authenticated user session identifier.
-
-              provider_id:
-                type: integer
-                example: 1
-                description: Identifier of the Provider to update. The Provider must belong to the authenticated user.
-
-              policy_ids:
-                type: array
-                description: List of Policy IDs to associate with the Provider. Each Policy must belong to the authenticated user and have intention `wrp`.
-                items:
-                  type: integer
-                example: [1, 2]
-
       requestBody:
         required: true
         content:
@@ -1971,34 +1872,6 @@ paths:
         | `policy_ids` | List of Policy identifiers to remove from the Provider. |
       tags:
         - Provider
-      parameters:
-        - in: body
-          name: body
-          required: true
-          schema:
-            type: object
-            required:
-              - hash_pid
-              - provider_id
-              - policy_ids
-            properties:
-              hash_pid:
-                type: string
-                example: "abc123hash"
-                description: Authenticated user session identifier.
-
-              provider_id:
-                type: integer
-                example: 1
-                description: Identifier of the Provider to update. The Provider must belong to the authenticated user.
-
-              policy_ids:
-                type: array
-                description: List of Policy IDs to remove from the Provider. Each Policy must belong to the authenticated user.
-                items:
-                  type: integer
-                example: [1]
-
       requestBody:
         required: true
         content:
@@ -2065,7 +1938,7 @@ paths:
         | `format` | string | Credential format as defined in the TS5 specification. |
         | `meta` | string | Credential metadata. |
         | `claims` | array<object> | Collection of Claim objects associated with the Credential. |
-        | `claims.path` | array<object> | JSON path identifying the claim within the Credential. |
+        | `claims.path` | array<string \| integer \| null> | DCQL claims path pointer (OpenID4VP 1.0, §7): a non-empty array whose elements are strings (object keys), non-negative integers (array indices) or null (all elements of an array). |
 
       tags:
         - Credential
@@ -2116,36 +1989,56 @@ paths:
                           properties:
                             path:
                               type: array
-                              description: JSON path(s) identifying the claim within the Credential.
+                              minItems: 1
+                              description: |
+                                DCQL claims path pointer (OpenID4VP 1.0, §7) identifying the claim within
+                                the Credential. Each element is a string (object key), a non-negative
+                                integer (array index) or null (all elements of an array). Any other
+                                element is rejected with HTTP 400.
                               items:
-                                type: string
+                                nullable: true
+                                oneOf:
+                                  - type: string
+                                  - type: integer
+                                    minimum: 0
                               example:
-                                - "$.credentialSubject.family_name"
-                                - "$.credentialSubject.given_name"
+                                - "nationalities"
+                                - null
 
       responses:
-        "200":
+        "201":
           description: Credential created successfully
           content:
             application/json:
               schema:
                 type: object
                 properties:
+                  status:
+                    type: string
+                    example: success
+                  code:
+                    type: integer
+                    example: 201
                   message:
                     type: string
                     example: Credential created successfully
                   data:
-                    type: array
-                    items:
-                      type: integer
-                    example: [1, 2]
+                    type: object
+                    properties:
+                      Credential ids:
+                        type: array
+                        items:
+                          type: integer
+                        example: [1, 2]
 
         "400":
-          description: Invalid input or missing fields
+          $ref: "#/components/responses/CreateBadRequest"
 
-        "401":
-          description: Invalid hash_pid
+        "409":
+          $ref: "#/components/responses/CreateConflict"
 
+        "500":
+          $ref: "#/components/responses/CreateServerError"
 
   /credential/list:
     post:
@@ -2202,21 +2095,45 @@ paths:
                           type: string
                           example: "jwt_vc"
                         meta:
-                          type: object
+                          oneOf:
+                            - type: object
+                            - type: string
+                              description: Legacy row; the meta as stored (see `legacy`).
                           example:
                             vct_values:
                               - "urn:eudi:pid:1"
+                        legacy:
+                          type: boolean
+                          description: |
+                            Present (true) only when the meta or a claim path of this credential
+                            was stored in a legacy format by an old version of `/credential/create`.
+                            The value is returned as stored; the credential must be fixed before
+                            it can be used in a registration certificate.
+                          example: true
                         claims:
                           type: array
                           items:
                             type: object
                             properties:
                               path:
-                                type: array
-                                items: {}
+                                oneOf:
+                                  - type: array
+                                    description: DCQL claims path pointer (strings, non-negative integers or null).
+                                    items:
+                                      nullable: true
+                                      oneOf:
+                                        - type: string
+                                        - type: integer
+                                          minimum: 0
+                                  - type: string
+                                    description: Legacy row; the path as stored (see `legacy`), e.g. "$.address".
                                 example:
                                   - "credentialSubject"
                                   - "family_name"
+                              legacy:
+                                type: boolean
+                                description: Present (true) only when this path was stored in a legacy format.
+                                example: true
 
         "400":
           description: Invalid input or missing fields
@@ -2328,30 +2245,39 @@ paths:
                         example: [1, 2]
 
       responses:
-        "200":
+        "201":
           description: Intended Use created successfully
           content:
             application/json:
               schema:
                 type: object
                 properties:
+                  status:
+                    type: string
+                    example: success
+                  code:
+                    type: integer
+                    example: 201
                   message:
                     type: string
                     example: Intended Use created successfully
                   data:
-                    type: array
-                    items:
-                      type: integer
-                    example: [1]
+                    type: object
+                    properties:
+                      Intended Use ids:
+                        type: array
+                        items:
+                          type: integer
+                        example: [1]
 
         "400":
-          description: Invalid input or missing fields
+          $ref: "#/components/responses/CreateBadRequest"
 
-        "401":
-          description: Invalid hash_pid
+        "409":
+          $ref: "#/components/responses/CreateConflict"
 
-        "403":
-          description: Resource does not belong to user or invalid type
+        "500":
+          $ref: "#/components/responses/CreateServerError"
 
   /intended_use/list:
     post:
@@ -2462,36 +2388,6 @@ paths:
       tags:
         - Intended Use
       
-      parameters:
-        - in: body
-          name: body
-          required: true
-          schema:
-            type: object
-            required:
-              - hash_pid
-              - intended_use_id
-              - credential_ids
-            properties:
-              hash_pid:
-                type: string
-                example: "abc123hash"
-                description: Authenticated user session identifier.
-
-              intended_use_id:
-                type: integer
-                example: 1
-                description: Identifier of the Intended Use to update.
-
-              credential_ids:
-                type: array
-                description: |
-                  List of Credential identifiers to associate with the Intended Use.
-                  Every Credential must belong to the authenticated user.
-                items:
-                  type: integer
-                example: [1,2]
-
       requestBody:
         required: true
         content:
@@ -2546,37 +2442,6 @@ paths:
       tags:
         - Intended Use
       
-      parameters:
-        - in: body
-          name: body
-          required: true
-          schema:
-            type: object
-            required:
-              - hash_pid
-              - intended_use_id
-              - policy_ids
-            properties:
-              hash_pid:
-                type: string
-                example: "abc123hash"
-                description: Authenticated user session identifier.
-
-              intended_use_id:
-                type: integer
-                example: 1
-                description: Identifier of the Intended Use to update.
-
-              policy_ids:
-                type: array
-                description: |
-                  List of Policy identifiers to associate with the Intended Use.
-                  Policies must belong to the authenticated user and have intention
-                  "intended_use".
-                items:
-                  type: integer
-                example: [1,2]
-
       requestBody:
         required: true
         content:
@@ -2627,33 +2492,6 @@ paths:
         | `credential_ids` | List of Credential IDs to remove from the Intended Use. |
       tags:
         - Intended Use
-      parameters:
-        - in: body
-          name: body
-          required: true
-          schema:
-            type: object
-            required:
-              - hash_pid
-              - intended_use_id
-              - credential_ids
-            properties:
-              hash_pid:
-                type: string
-                example: "abc123hash"
-
-              intended_use_id:
-                type: integer
-                example: 1
-                description: Identifier of the Intended Use.
-
-              credential_ids:
-                type: array
-                description: Credential identifiers to remove.
-                items:
-                  type: integer
-                example: [1]
-
       requestBody:
         required: true
         content:
@@ -2704,33 +2542,6 @@ paths:
         | `policy_ids` | List of Privacy Policy IDs to remove from the Intended Use. |
       tags:
         - Intended Use
-      parameters:
-        - in: body
-          name: body
-          required: true
-          schema:
-            type: object
-            required:
-              - hash_pid
-              - intended_use_id
-              - policy_ids
-            properties:
-              hash_pid:
-                type: string
-                example: "abc123hash"
-
-              intended_use_id:
-                type: integer
-                example: 1
-                description: Identifier of the Intended Use.
-
-              policy_ids:
-                type: array
-                description: Policy identifiers to remove.
-                items:
-                  type: integer
-                example: [1]
-
       requestBody:
         required: true
         content:
@@ -2817,28 +2628,39 @@ paths:
                             - "urn:eudi:pid:1"
 
       responses:
-        "200":
-          description: Provided Attestation created successfully
+        "201":
+          description: Provided Attestation created successfully.
           content:
             application/json:
               schema:
                 type: object
                 properties:
+                  status:
+                    type: string
+                    example: success
+                  code:
+                    type: integer
+                    example: 201
                   message:
                     type: string
-                    example: Provided Attestation created successfully
+                    example: Provided Attestation created successfully.
                   data:
-                    type: array
-                    items:
-                      type: integer
-                    example: [1, 2]
+                    type: object
+                    properties:
+                      Provided Attestation ids:
+                        type: array
+                        items:
+                          type: integer
+                        example: [1, 2]
 
         "400":
-          description: Invalid input or missing fields
+          $ref: "#/components/responses/CreateBadRequest"
 
-        "401":
-          description: Invalid hash_pid
+        "409":
+          $ref: "#/components/responses/CreateConflict"
 
+        "500":
+          $ref: "#/components/responses/CreateServerError"
 
   /provided_attestation/list:
     post:
@@ -2895,10 +2717,20 @@ paths:
                           type: string
                           example: "jwt"
                         meta:
-                          type: object
+                          oneOf:
+                            - type: object
+                            - type: string
+                              description: Legacy row; the meta as stored (see `legacy`).
                           example:
                             vct_values:
                               - "urn:eudi:pid:1"
+                        legacy:
+                          type: boolean
+                          description: |
+                            Present (true) only when the meta was stored in a legacy format.
+                            The value is returned as stored; the provided attestation must be
+                            fixed before it can be used in a registration certificate.
+                          example: true
 
         "400":
           description: Invalid input or missing fields
@@ -2936,66 +2768,6 @@ paths:
 
       tags:
         - Supervisory Authority
-
-      parameters:
-        - in: body
-          name: body
-          required: true
-          schema:
-            type: object
-            required:
-              - hash_pid
-              - supervisoryAuthority
-            properties:
-
-              hash_pid:
-                type: string
-                example: "abc123hash"
-                description: Authenticated user session identifier.
-
-              supervisoryAuthority:
-                type: array
-                description: Collection of Supervisory Authority objects.
-                items:
-                  type: object
-                  required:
-                    - name
-                    - country
-                  properties:
-
-                    name:
-                      type: string
-                      example: "CNPD"
-                      description: Name of the Supervisory Authority.
-
-                    country:
-                      type: string
-                      example: "PT"
-                      description: ISO 3166-1 alpha-2 country code.
-
-                    email:
-                      type: array
-                      description: Contact email addresses.
-                      items:
-                        type: string
-                      example:
-                        - "geral@cnpd.pt"
-
-                    formURI:
-                      type: array
-                      description: Contact form or website URLs.
-                      items:
-                        type: string
-                      example:
-                        - "https://www.cnpd.pt/contactos"
-
-                    phone:
-                      type: array
-                      description: Contact telephone numbers.
-                      items:
-                        type: string
-                      example:
-                        - "+351213928400"
 
       requestBody:
         required: true
@@ -3053,30 +2825,39 @@ paths:
                           - "+351213928400"
 
       responses:
-        "200":
+        "201":
           description: Supervisory Authority created successfully
           content:
             application/json:
               schema:
                 type: object
                 properties:
+                  status:
+                    type: string
+                    example: success
+                  code:
+                    type: integer
+                    example: 201
                   message:
                     type: string
                     example: Supervisory Authority created successfully
                   data:
-                    type: array
-                    items:
-                      type: integer
-                    example: [1]
+                    type: object
+                    properties:
+                      Supervisory Authority ids:
+                        type: array
+                        items:
+                          type: integer
+                        example: [1]
 
         "400":
-          description: Invalid input or missing fields
+          $ref: "#/components/responses/CreateBadRequest"
 
-        "401":
-          description: Invalid hash_pid
+        "409":
+          $ref: "#/components/responses/CreateConflict"
 
-        "403":
-          description: Validation error (e.g., missing contact methods)
+        "500":
+          $ref: "#/components/responses/CreateServerError"
 
   /supervisory_authority/list:
     post:
@@ -3092,21 +2873,6 @@ paths:
 
       tags:
         - Supervisory Authority
-
-      parameters:
-        - in: body
-          name: body
-          required: true
-          schema:
-            type: object
-            required:
-              - hash_pid
-            properties:
-
-              hash_pid:
-                type: string
-                example: "abc123hash"
-                description: Authenticated user session identifier.
 
       requestBody:
         required: true
@@ -3172,15 +2938,22 @@ paths:
         "401":
           description: Invalid hash_pid
 
-
   /wallet_rp/create:
     post:
       summary: Create Wallet Relying Party
       description: |
-        Creates one or more Wallet Relying Party (WRP) objects.
+        Creates one or more Wallet Relying Party (WRP) objects, each with one or
+        more Wallet Relying Party Service objects (TS5/TS6).
 
-        The `WalletRelyingParty` object follows the Wallet Relying Party
-        definition described in the TS5 specification.
+        All Wallet Relying Parties, their services and all associations are written
+        in a single transaction: if any write fails, no data is saved.
+
+        Service-level data (support URIs, service descriptions, entitlements,
+        intended uses, provided attestations and intermediaries) belongs to each
+        `WalletRelyingPartyService`, not to the Wallet Relying Party.
+
+        A service that uses intermediaries (`usesIntermediary` non-empty) is always
+        stored with `isIntermediary = false`.
 
         ### Request Parameters
 
@@ -3193,20 +2966,14 @@ paths:
 
         | Attribute | Type | Description |
         |-----------|------|-------------|
-        | `tradeName` | string | Commercial name of the Wallet Relying Party. |
+        | `tradeName` | string | Commercial name of the Wallet Relying Party (optional, at most 255 characters). |
         | `provider_id` | integer | Reference to a previously registered Provider. |
         | `supervisoryAuthority` | integer | Reference to a previously registered Supervisory Authority. |
         | `registryURI` | string (URI) | Registry URI associated with the Wallet Relying Party. |
-        | `supportURI` | array<string> | Support endpoint URI(s). |
-        | `srvDescription` | array<object> | Localised description(s) of the Wallet Relying Party service. |
-        | `intendedUse_ids` | array<integer> | References to Intended Use objects. |
-        | `providesAttestations_id` | array<integer> | References to Provided Attestation objects. |
-        | `usesIntermediary` | array<integer> | References to intermediary Wallet Relying Parties, when applicable. |
-        | `entitlements` | array<string> | Entitlements supported by the Wallet Relying Party. |
         | `isPSB` | boolean | Indicates whether the Wallet Relying Party is a PSB. |
+        | `WalletRelyingPartyService` | array<object> | One or more Wallet Relying Party Service objects (see `WalletRelyingPartyService` schema). |
       tags:
         - WalletRelyingParty
-
       requestBody:
         required: true
         content:
@@ -3221,123 +2988,78 @@ paths:
                   type: string
                   description: Authenticated user session identifier.
                   example: "abc123hash"
-
                 WalletRelyingParty:
                   type: array
                   items:
                     type: object
                     required:
-                      - supportURI
                       - provider_id
-                      - srvDescription
-                      - intendedUse_ids
                       - isPSB
-                      - entitlements
                       - supervisoryAuthority
                       - registryURI
+                      - WalletRelyingPartyService
                     properties:
                       tradeName:
                         type: string
-                        example: "My Wallet Service"
-
+                        maxLength: 255
+                        example: "My Wallet Relying Party"
                       provider_id:
                         type: integer
+                        minimum: 1
                         example: 1
-
                       supervisoryAuthority:
                         type: integer
+                        minimum: 1
                         example: 1
-
                       registryURI:
                         type: string
                         format: uri
                         example: "https://registry.example.com"
-
-                      supportURI:
-                        type: array
-                        items:
-                          type: string
-                          format: uri
-                        example:
-                          - "https://support.example.com"
-
-                      srvDescription:
-                        type: array
-                        items:
-                          type: object
-                          required:
-                            - lang
-                          properties:
-                            lang:
-                              type: string
-                              example: "en"
-                            content:
-                              type: string
-                              example: "Wallet authentication service"
-
-                      intendedUse_ids:
-                        type: array
-                        items:
-                          type: integer
-                        example: [1, 2]
-
-                      providesAttestations_id:
-                        type: array
-                        items:
-                          type: integer
-                        example: [1]
-
-                      usesIntermediary:
-                        type: array
-                        items:
-                          type: integer
-                        example: [1]
-
-                      entitlements:
-                        type: array
-                        items:
-                          type: string
-                          enum:
-                            - "https://uri.etsi.org/19475/Entitlement/Service_Provider"
-                            - "https://uri.etsi.org/19475/Entitlement/QEAA_Provider"
-                            - "https://uri.etsi.org/19475/Entitlement/Non_Q_EAA_Provider"
-                            - "https://uri.etsi.org/19475/Entitlement/PUB_EAA_Provider"
-                            - "https://uri.etsi.org/19475/Entitlement/PID_Provider"
-                            - "https://uri.etsi.org/19475/Entitlement/QCert_for_ESeal_Provider"
-                            - "https://uri.etsi.org/19475/Entitlement/QCert_for_ESig_Provider"
-                            - "https://uri.etsi.org/19475/Entitlement/rQSealCDs_Provider"
-                            - "https://uri.etsi.org/19475/Entitlement/rQSigCDs_Provider"
-                            - "https://uri.etsi.org/19475/Entitlement/ESig_ESeal_Creation_Provider"
-
                       isPSB:
                         type: boolean
-                        example: true
-
+                        example: false
+                      WalletRelyingPartyService:
+                        type: array
+                        minItems: 1
+                        items:
+                          $ref: "#/components/schemas/WalletRelyingPartyService"
       responses:
-        "200":
-          description: Wallet Relying Party created successfully
+        "201":
+          description: Wallet Relying Party and Wallet Relying Party Services created successfully
           content:
             application/json:
               schema:
                 type: object
                 properties:
+                  status:
+                    type: string
+                    example: success
+                  code:
+                    type: integer
+                    example: 201
                   message:
                     type: string
-                    example: Wallet Relying Party created successfully
+                    example: Wallet Relying Party and Wallet Relying Party service created successfully
                   data:
-                    type: array
-                    items:
-                      type: integer
-                    example: [1]
+                    type: object
+                    properties:
+                      wrp ids:
+                        type: array
+                        description: |
+                          For each Wallet Relying Party, one entry "Wallet Relying Party: <id>"
+                          followed by one entry "Wallet Relying Party service: <id>" per service.
+                        items:
+                          type: string
+                        example: ["Wallet Relying Party: 1", "Wallet Relying Party service: 1", "Wallet Relying Party service: 2"]
 
         "400":
-          description: Invalid input
+          $ref: "#/components/responses/CreateBadRequest"
 
-        "401":
-          description: Invalid hash_pid
+        "409":
+          $ref: "#/components/responses/CreateConflict"
 
-        "403":
-          description: Validation error (ownership, duplicates, invalid types)
+        "500":
+          $ref: "#/components/responses/CreateServerError"
 
   /wallet_rp/list:
     post:
@@ -3356,20 +3078,6 @@ paths:
       tags:
         - WalletRelyingParty
       
-      parameters:
-        - in: body
-          name: body
-          required: true
-          schema:
-            type: object
-            required:
-              - hash_pid
-            properties:
-              hash_pid:
-                type: string
-                example: "abc123hash"
-                description: Authenticated user session identifier.
-
       requestBody:
         required: true
         content:
@@ -3388,51 +3096,115 @@ paths:
         "200":
           description: Wallet Relying Parties retrieved successfully
 
-  /wallet_rp/update_intended_use:
+  /wallet_rp_service/create:
     post:
-      summary: Add Intended Uses to WRP
+      summary: Create Wallet Relying Party Services
       description: |
-        Associates one or more Intended Use objects with an existing Wallet Relying Party.
+        Creates one or more Wallet Relying Party Service objects and associates
+        them with an existing Wallet Relying Party.
 
-        The Wallet Relying Party and all Intended Use objects must belong to the
-        authenticated user.
+        The Wallet Relying Party and every referenced object (intended uses,
+        provided attestations, intermediary and served services) must belong to
+        the authenticated user.
+
+        All services and their associations are written in a single transaction:
+        if any write fails, no data is saved.
+
+        A service that uses intermediaries (`usesIntermediary` non-empty) is always
+        stored with `isIntermediary = false`.
 
         ### Request Parameters
 
         | Parameter | Description |
         |-----------|-------------|
         | `hash_pid` | Authenticated user session identifier. |
-        | `wrp_id` | Identifier of the Wallet Relying Party to update. |
-        | `intended_use_ids` | List of Intended Use identifiers to associate with the Wallet Relying Party. |
+        | `WalletRelyingParty` | Identifier of the Wallet Relying Party to which the services will be associated. |
+        | `WalletRelyingPartyService` | List of Wallet Relying Party Service objects to create (see `WalletRelyingPartyService` schema). |
+      tags:
+        - WalletRelyingPartyService
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - hash_pid
+                - WalletRelyingParty
+                - WalletRelyingPartyService
+              properties:
+                hash_pid:
+                  type: string
+                  description: Authenticated user session identifier.
+                  example: "abc123hash"
+                WalletRelyingParty:
+                  type: integer
+                  minimum: 1
+                  description: Identifier of an existing Wallet Relying Party owned by the user.
+                  example: 1
+                WalletRelyingPartyService:
+                  type: array
+                  minItems: 1
+                  items:
+                    $ref: "#/components/schemas/WalletRelyingPartyService"
+      responses:
+        "201":
+          description: Wallet Relying Party Services created successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: success
+                  code:
+                    type: integer
+                    example: 201
+                  message:
+                    type: string
+                    example: Wallet Relying Party Service created successfully
+                  data:
+                    type: object
+                    properties:
+                      Wallet Relying Party Service new IDs:
+                        type: array
+                        items:
+                          type: integer
+                        example: [3, 4]
+
+        "400":
+          $ref: "#/components/responses/CreateBadRequest"
+
+        "409":
+          $ref: "#/components/responses/CreateConflict"
+
+        "500":
+          $ref: "#/components/responses/CreateServerError"
+
+  /wallet_rp/update_wrp_service:
+    post:
+      summary: Associate WRP Services with a Wallet Relying Party
+      description: |
+        Associates one or more Wallet Relying Party Service objects with an existing
+        Wallet Relying Party.
+
+        The Wallet Relying Party and all Wallet Relying Party Service objects must
+        belong to the authenticated user.
+
+        A Wallet Relying Party Service that is already associated with a Wallet
+        Relying Party cannot be associated again.
+
+        ### Request Parameters
+
+        | Parameter | Description |
+        |-----------|-------------|
+        | `hash_pid` | Authenticated user session identifier. |
+        | `WalletRelyingParty_id` | Identifier of the Wallet Relying Party to which the services will be associated. |
+        | `WalletRelyingPartyService_ids` | List of Wallet Relying Party Service identifiers to associate with the Wallet Relying Party. |
+
       tags:
         - WalletRelyingParty
-      parameters:
-        - in: body
-          name: body
-          required: true
-          schema:
-            type: object
-            required:
-              - hash_pid
-              - wrp_id
-              - intended_use_ids
-            properties:
-              hash_pid:
-                type: string
-                example: "abc123hash"
-                description: Authenticated user session identifier.
-
-              wrp_id:
-                type: integer
-                example: 1
-                description: Identifier of the Wallet Relying Party to update. The Wallet Relying Party must belong to the authenticated user.
-
-              intended_use_ids:
-                type: array
-                description: List of Intended Use IDs to associate with the Wallet Relying Party. Every Intended Use must belong to the authenticated user.
-                items:
-                  type: integer
-                example: [1, 2]
 
       requestBody:
         required: true
@@ -3442,7 +3214,186 @@ paths:
               type: object
               required:
                 - hash_pid
-                - wrp_id
+                - WalletRelyingParty_id
+                - WalletRelyingPartyService_ids
+              properties:
+                hash_pid:
+                  type: string
+                  description: Authenticated user session identifier.
+                  example: "abc123hash"
+
+                WalletRelyingParty_id:
+                  type: integer
+                  description: |
+                    Identifier of the Wallet Relying Party to which the
+                    Wallet Relying Party Services will be associated.
+                  example: 1
+
+                WalletRelyingPartyService_ids:
+                  type: array
+                  description: |
+                    List of Wallet Relying Party Service IDs to associate
+                    with the Wallet Relying Party.
+                  items:
+                    type: integer
+                  example: [1, 2, 3]
+
+      responses:
+        "200":
+          description: |
+            Wallet Relying Party Service associations updated successfully.
+
+        "400":
+          description: Invalid or missing request data.
+
+        "401":
+          description: Invalid hash_pid or unauthenticated user.
+
+        "404":
+          description: Wallet Relying Party or Wallet Relying Party Service not found.
+
+        "409":
+          description: |
+            One or more Wallet Relying Party Services are already associated
+            with another Wallet Relying Party.
+
+  /wallet_rp/remove_wrp_service:
+    post:
+      summary: Remove WRP Services from a Wallet Relying Party
+      description: |
+        Removes the association between one or more Wallet Relying Party Service
+        objects and an existing Wallet Relying Party.
+
+        The Wallet Relying Party and all Wallet Relying Party Service objects must
+        belong to the authenticated user.
+
+        A Wallet Relying Party must have at least one Wallet Relying Party Service
+        associated with it. Therefore, this operation cannot remove all services
+        from a Wallet Relying Party.
+
+        Only Wallet Relying Party Services that are currently associated with the
+        specified Wallet Relying Party are removed.
+
+        ### Request Parameters
+
+        | Parameter | Description |
+        |-----------|-------------|
+        | `hash_pid` | Authenticated user session identifier. |
+        | `WalletRelyingParty_id` | Identifier of the Wallet Relying Party from which the services will be removed. |
+        | `WalletRelyingPartyService_ids` | List of Wallet Relying Party Service identifiers to remove from the Wallet Relying Party. |
+
+      tags:
+        - WalletRelyingParty
+
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - hash_pid
+                - WalletRelyingParty_id
+                - WalletRelyingPartyService_ids
+              properties:
+                hash_pid:
+                  type: string
+                  description: Authenticated user session identifier.
+                  example: "abc123hash"
+
+                WalletRelyingParty_id:
+                  type: integer
+                  description: |
+                    Identifier of the Wallet Relying Party from which the
+                    Wallet Relying Party Services will be removed.
+                  example: 1
+
+                WalletRelyingPartyService_ids:
+                  type: array
+                  description: |
+                    List of Wallet Relying Party Service IDs to remove
+                    from the Wallet Relying Party.
+                  items:
+                    type: integer
+                  example: [1, 2]
+
+      responses:
+        "200":
+          description: |
+            Wallet Relying Party / Wallet Relying Party Service associations
+            removed successfully.
+
+  /wallet_rp_service/list:
+    post:
+      summary: List Wallet Relying Party Services
+      description: |
+        Retrieves all Wallet Relying Party Service objects associated with
+        the authenticated user.
+
+        The authenticated user is identified using the `hash_pid` provided
+        in the request.
+
+        Only Wallet Relying Party Services belonging to the authenticated
+        user are returned.
+
+        ### Request Parameters
+
+        | Parameter | Description |
+        |-----------|-------------|
+        | `hash_pid` | Authenticated user session identifier. |
+
+      tags:
+        - WalletRelyingPartyService
+
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - hash_pid
+              properties:
+                hash_pid:
+                  type: string
+                  description: |
+                    Authenticated user session identifier used to identify
+                    the user whose Wallet Relying Party Services will be retrieved.
+                  example: "abc123hash"
+
+      responses:
+        "200":
+          description: Wallet Relying Party Services retrieved successfully.
+          
+  /wallet_rp_service/update_intended_use:
+    post:
+      summary: Update Intended Uses for Wallet Relying Party Service
+      description: |
+        Associates one or more Intended Use objects with an existing Wallet
+        Relying Party Service.
+
+        The Wallet Relying Party Service and all Intended Use objects must belong to
+        the authenticated user. An Intended Use can only be associated with one
+        Wallet Relying Party Service.
+
+        ### Request Parameters
+
+        | Parameter | Description |
+        |-----------|-------------|
+        | `hash_pid` | Authenticated user session identifier. |
+        | `wrp_service_id` | Identifier of the Wallet Relying Party Service to update. |
+        | `intended_use_ids` | List of Intended Use identifiers to associate with the Wallet Relying Party Service. |
+      tags:
+        - WalletRelyingPartyService
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - hash_pid
+                - wrp_service_id
                 - intended_use_ids
               properties:
                 hash_pid:
@@ -3450,28 +3401,30 @@ paths:
                   description: Authenticated user session identifier.
                   example: "abc123hash"
 
-                wrp_id:
+                wrp_service_id:
                   type: integer
+                  description: Identifier of the Wallet Relying Party Service to update. It must belong to the authenticated user.
                   example: 1
 
                 intended_use_ids:
                   type: array
+                  description: List of Intended Use IDs to associate with the Wallet Relying Party Service. Every Intended Use must belong to the authenticated user and must not be associated with another service.
                   items:
                     type: integer
                   example: [1, 2]
 
       responses:
         "200":
-          description: Intended Uses added successfully
+          description: Updated successfully
 
-  /wallet_rp/update_provided_attestation:
+  /wallet_rp_service/update_provided_attestation:
     post:
-      summary: Update Provided Attestations for Wallet Relying Party
+      summary: Update Provided Attestations for Wallet Relying Party Service
       description: |
         Associates one or more Provided Attestation objects with an existing Wallet
-        Relying Party.
+        Relying Party Service.
 
-        The Wallet Relying Party and all Provided Attestation objects must belong to
+        The Wallet Relying Party Service and all Provided Attestation objects must belong to
         the authenticated user.
 
         ### Request Parameters
@@ -3479,38 +3432,10 @@ paths:
         | Parameter | Description |
         |-----------|-------------|
         | `hash_pid` | Authenticated user session identifier. |
-        | `wrp_id` | Identifier of the Wallet Relying Party to update. |
-        | `provided_attestation_ids` | List of Provided Attestation identifiers to associate with the Wallet Relying Party. |
+        | `wrp_service_id` | Identifier of the Wallet Relying Party Service to update. |
+        | `provided_attestation_ids` | List of Provided Attestation identifiers to associate with the Wallet Relying Party Service. |
       tags:
-        - WalletRelyingParty
-      parameters:
-        - in: body
-          name: body
-          required: true
-          schema:
-            type: object
-            required:
-              - hash_pid
-              - wrp_id
-              - provided_attestation_ids
-            properties:
-              hash_pid:
-                type: string
-                example: "abc123hash"
-                description: Authenticated user session identifier.
-
-              wrp_id:
-                type: integer
-                example: 1
-                description: Identifier of the Wallet Relying Party to update. The Wallet Relying Party must belong to the authenticated user.
-
-              provided_attestation_ids:
-                type: array
-                description: List of Provided Attestation IDs to associate with the Wallet Relying Party. Every Provided Attestation must belong to the authenticated user.
-                items:
-                  type: integer
-                example: [1, 2]
-
+        - WalletRelyingPartyService
       requestBody:
         required: true
         content:
@@ -3519,7 +3444,7 @@ paths:
               type: object
               required:
                 - hash_pid
-                - wrp_id
+                - wrp_service_id
                 - provided_attestation_ids
               properties:
                 hash_pid:
@@ -3527,8 +3452,9 @@ paths:
                   description: Authenticated user session identifier.
                   example: "abc123hash"
 
-                wrp_id:
+                wrp_service_id:
                   type: integer
+                  description: Identifier of the Wallet Relying Party Service to update. It must belong to the authenticated user.
                   example: 1
 
                 provided_attestation_ids:
@@ -3541,51 +3467,24 @@ paths:
         "200":
           description: Updated successfully
 
-  /wallet_rp/update_uses_intermediary:
+  /wallet_rp_service/update_uses_intermediary:
     post:
-      summary: Update Uses Intermediary for Wallet Relying Party
+      summary: Update Uses Intermediary for Wallet Relying Party Service
       description: |
-        Associates one or more intermediary Wallet Relying Parties with an existing
-        Wallet Relying Party.
+        Associates one or more intermediary Wallet Relying Parties Service with an existing
+        Wallet Relying Party Service.
 
-        All referenced Wallet Relying Parties must belong to the authenticated user.
+        All referenced Wallet Relying Parties Service must belong to the authenticated user.
 
         ### Request Parameters
 
         | Parameter | Description |
         |-----------|-------------|
         | `hash_pid` | Authenticated user session identifier. |
-        | `wrp_id` | Identifier of the Wallet Relying Party to update. |
-        | `uses_intermediary_ids` | List of Wallet Relying Party identifiers representing intermediary services. |
+        | `wrp_service_id` | Identifier of the Wallet Relying Party Service to update. |
+        | `uses_intermediary_ids` | List of Wallet Relying Party Service identifiers representing intermediary services. |
       tags:
-        - WalletRelyingParty
-      parameters:
-        - in: body
-          name: body
-          required: true
-          schema:
-            type: object
-            required:
-              - hash_pid
-              - wrp_id
-              - uses_intermediary_ids
-            properties:
-              hash_pid:
-                type: string
-                example: "abc123hash"
-                description: Authenticated user session identifier.
-
-              wrp_id:
-                type: integer
-                example: 1
-                description: Identifier of the Wallet Relying Party to update. The Wallet Relying Party must belong to the authenticated user.
-
-              uses_intermediary_ids:
-                type: array
-                description: List of Wallet Relying Party IDs to associate as intermediary services.
-                items:
-                  type: integer
-                example: [10, 11]
+        - WalletRelyingPartyService
       requestBody:
         required: true
         content:
@@ -3594,7 +3493,7 @@ paths:
               type: object
               required:
                 - hash_pid
-                - wrp_id
+                - wrp_service_id
                 - uses_intermediary_ids
               properties:
                 hash_pid:
@@ -3602,7 +3501,7 @@ paths:
                   description: Authenticated user session identifier.
                   example: "abc123hash"
 
-                wrp_id:
+                wrp_service_id:
                   type: integer
                   example: 1
 
@@ -3616,52 +3515,21 @@ paths:
         "200":
           description: Updated successfully
 
-  /wallet_rp/remove_intended_use:
+  /wallet_rp_service/remove_intended_use:
     post:
-      summary: Remove Intended Uses from WRP
+      summary: Remove Intended Uses from WRP Service
       description: |
-        Removes one or more Intended Use associations from a Wallet Relying Party.
-
-        A Wallet Relying Party must always remain associated with at least one
-        Intended Use.
+        Removes one or more Intended Use associations from a Wallet Relying Party Service.
 
         ### Request Parameters
 
         | Parameter | Description |
         |-----------|-------------|
         | `hash_pid` | Authenticated user session identifier. |
-        | `wrp_id` | Identifier of the Wallet Relying Party to update. |
+        | `wrp_service_id` | Identifier of the Wallet Relying Party Service to update. |
         | `intended_use_ids` | List of Intended Use identifiers to remove. |
       tags:
-        - WalletRelyingParty
-      parameters:
-        - in: body
-          name: body
-          required: true
-          schema:
-            type: object
-            required:
-              - hash_pid
-              - wrp_id
-              - intended_use_ids
-            properties:
-              hash_pid:
-                type: string
-                example: "abc123hash"
-                description: Authenticated user session identifier.
-
-              wrp_id:
-                type: integer
-                example: 1
-                description: Identifier of the Wallet Relying Party to update. The Wallet Relying Party must belong to the authenticated user.
-
-              intended_use_ids:
-                type: array
-                description: List of Intended Use IDs to associate with the Wallet Relying Party. Every Intended Use must belong to the authenticated user.
-                items:
-                  type: integer
-                example: [1, 2]
-
+        - WalletRelyingPartyService
       requestBody:
         required: true
         content:
@@ -3670,7 +3538,7 @@ paths:
               type: object
               required:
                 - hash_pid
-                - wrp_id
+                - wrp_service_id
                 - intended_use_ids
               properties:
                 hash_pid:
@@ -3678,7 +3546,7 @@ paths:
                   description: Authenticated user session identifier.
                   example: "abc123hash"
 
-                wrp_id:
+                wrp_service_id:
                   type: integer
                   example: 1
 
@@ -3692,49 +3560,22 @@ paths:
         "200":
           description: Intended Uses removed successfully
 
-  /wallet_rp/remove_provided_attestation:
+  /wallet_rp_service/remove_provided_attestation:
     post:
-      summary: Remove Provided Attestations from Wallet Relying Party
+      summary: Remove Provided Attestations from Wallet Relying Party Service
       description: |
         Removes one or more Provided Attestation associations from a Wallet Relying
-        Party.
+        Party Service.
 
         ### Request Parameters
 
         | Parameter | Description |
         |-----------|-------------|
         | `hash_pid` | Authenticated user session identifier. |
-        | `wrp_id` | Identifier of the Wallet Relying Party to update. |
+        | `wrp_service_id` | Identifier of the Wallet Relying Party Service to update. |
         | `provided_attestation_ids` | List of Provided Attestation identifiers to remove. |
       tags:
-        - WalletRelyingParty
-      parameters:
-        - in: body
-          name: body
-          required: true
-          schema:
-            type: object
-            required:
-              - hash_pid
-              - wrp_id
-              - provided_attestation_ids
-            properties:
-              hash_pid:
-                type: string
-                example: "abc123hash"
-                description: Authenticated user session identifier.
-
-              wrp_id:
-                type: integer
-                example: 1
-                description: Identifier of the Wallet Relying Party to update. The Wallet Relying Party must belong to the authenticated user.
-
-              provided_attestation_ids:
-                type: array
-                description: List of Provided Attestation IDs to associate with the Wallet Relying Party. Every Provided Attestation must belong to the authenticated user.
-                items:
-                  type: integer
-                example: [1, 2]
+        - WalletRelyingPartyService
       requestBody:
         required: true
         content:
@@ -3743,7 +3584,7 @@ paths:
               type: object
               required:
                 - hash_pid
-                - wrp_id
+                - wrp_service_id
                 - provided_attestation_ids
               properties:
                 hash_pid:
@@ -3751,7 +3592,7 @@ paths:
                   description: Authenticated user session identifier.
                   example: "abc123hash"
 
-                wrp_id:
+                wrp_service_id:
                   type: integer
                   example: 1
 
@@ -3765,50 +3606,22 @@ paths:
         "200":
           description: Removed successfully
 
-  /wallet_rp/remove_uses_intermediary:
+  /wallet_rp_service/remove_uses_intermediary:
     post:
-      summary: Remove Uses Intermediary from Wallet Relying Party
+      summary: Remove Uses Intermediary from Wallet Relying Party Service
       description: |
-        Removes one or more intermediary Wallet Relying Party associations from an
-        existing Wallet Relying Party.
+        Removes one or more intermediary Wallet Relying Party Service associations from an
+        existing Wallet Relying Party Service.
 
         ### Request Parameters
 
         | Parameter | Description |
         |-----------|-------------|
         | `hash_pid` | Authenticated user session identifier. |
-        | `wrp_id` | Identifier of the Wallet Relying Party to update. |
-        | `uses_intermediary_ids` | List of intermediary Wallet Relying Party identifiers to remove. |
+        | `wrp_service_id` | Identifier of the Wallet Relying Party Service to update. |
+        | `uses_intermediary_ids` | List of intermediary Wallet Relying Party Service identifiers to remove. |
       tags:
-        - WalletRelyingParty
-      parameters:
-        - in: body
-          name: body
-          required: true
-          schema:
-            type: object
-            required:
-              - hash_pid
-              - wrp_id
-              - uses_intermediary_ids
-            properties:
-              hash_pid:
-                type: string
-                example: "abc123hash"
-                description: Authenticated user session identifier.
-
-              wrp_id:
-                type: integer
-                example: 1
-                description: Identifier of the Wallet Relying Party to update. The Wallet Relying Party must belong to the authenticated user.
-
-              uses_intermediary_ids:
-                type: array
-                description: List of Wallet Relying Party IDs to associate as intermediary services.
-                items:
-                  type: integer
-                example: [10, 11]
-
+        - WalletRelyingPartyService
       requestBody:
         required: true
         content:
@@ -3817,7 +3630,7 @@ paths:
               type: object
               required:
                 - hash_pid
-                - wrp_id
+                - wrp_service_id
                 - uses_intermediary_ids
               properties:
                 hash_pid:
@@ -3825,7 +3638,7 @@ paths:
                   description: Authenticated user session identifier.
                   example: "abc123hash"
 
-                wrp_id:
+                wrp_service_id:
                   type: integer
                   example: 1
 
@@ -3874,6 +3687,45 @@ paths:
       responses:
         "200":
           description: Claims retrieved successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: Claims retrieved successfully.
+                  claim:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        claim_id:
+                          type: integer
+                          example: 1
+                        credential_id:
+                          type: integer
+                          example: 1
+                        path:
+                          oneOf:
+                            - type: array
+                              description: DCQL claims path pointer (strings, non-negative integers or null).
+                              items:
+                                nullable: true
+                                oneOf:
+                                  - type: string
+                                  - type: integer
+                                    minimum: 0
+                            - type: string
+                              description: Legacy row; the path as stored (see `legacy`), e.g. "$.address".
+                          example:
+                            - "family_name"
+                        legacy:
+                          type: boolean
+                          description: |
+                            Present (true) only when this path was stored in a legacy format by an
+                            old version of `/credential/create`. The path is returned as stored.
+                          example: true
 
   /list_full_info:
     post:
@@ -3899,20 +3751,6 @@ paths:
         authenticated user and the relationships between them.
       tags:
         - FullInfo
-      parameters:
-        - in: body
-          name: body
-          required: true
-          schema:
-            type: object
-            required:
-              - hash_pid
-            properties:
-              hash_pid:
-                type: string
-                example: "abc123hash"
-                description: Authenticated user session identifier.
-
       requestBody:
         required: true
         content:
@@ -3929,7 +3767,46 @@ paths:
 
       responses:
         "200":
-          description: Full structured data returned
+          description: |
+            Full structured data returned: Legal Entities, their Providers and, for each
+            Provider, its Wallet Relying Parties. Each Wallet Relying Party lists its
+            Wallet Relying Party Services with all service data (TS5/TS6), and
+            `intended_use` holds the full Intended Use objects of all its services.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: success
+                  code:
+                    type: integer
+                    example: 200
+                  message:
+                    type: string
+                    example: Info retrieved successfully.
+                  data:
+                    type: object
+                    properties:
+                      data:
+                        type: array
+                        description: Legal Entities (fields as in `/legal_entity/list`), each with `providers`.
+                        items:
+                          type: object
+                          additionalProperties: true
+                          properties:
+                            providers:
+                              type: array
+                              description: Providers (fields as in `/provider/list`), each with `wrp`.
+                              items:
+                                type: object
+                                additionalProperties: true
+                                properties:
+                                  wrp:
+                                    type: array
+                                    items:
+                                      $ref: "#/components/schemas/FullInfoWalletRelyingParty"
   /intended_use/certificate:
     post:
       tags:
@@ -3954,7 +3831,7 @@ paths:
         | Parameter | Type | Description |
         |-----------|------|-------------|
         | `hash_pid` | string | Authenticated user session identifier. |
-        | `intermediary_id` | integer | Identifier of the Intermediary to be associated with the WRPRC. If omitted, no Intermediary is included in the certificate. |
+        | `intermediary_id` | integer | Identifier of the intermediary Wallet Relying Party Service to be associated with the WRPRC. If omitted, no Intermediary is included in the certificate. |
         | `intended_use_id` | integer | Identifier of the Intended Use for which the WRPRC will be generated. |
 
       requestBody:
@@ -4020,6 +3897,122 @@ paths:
                         type: string
                         example: BASE64_ENCODED_COSE
 
+        "400":
+          $ref: "#/components/responses/CertificateBadRequest"
+        "422":
+          $ref: "#/components/responses/CertificateLegacyData"
+        "500":
+          $ref: "#/components/responses/CertificateServerError"
+        "502":
+          $ref: "#/components/responses/CertificateUpstreamError"
+
+  /intended_use/certificate_error:
+    post:
+      tags:
+        - Certificates
+
+      summary: Generate Invalid Wallet Relying Party Registration Certificate (WRPRC)
+
+      description: |
+        Generates Invalid Wallet Relying Party Registration Certificate (WRPRC)
+        for the specified Intended Use.
+
+        An Intermediary may optionally be specified. If `intermediary_id` is
+        provided, the generated certificate will include the specified
+        Intermediary. If no `intermediary_id` is provided, the certificate
+        will be generated without an Intermediary.
+
+        The invalidcertificate is signed using JAdES and COSE and is returned
+        encoded in Base64 together with the signed document.
+
+        ### Request Parameters
+
+        | Parameter | Type | Description |
+        |-----------|------|-------------|
+        | `hash_pid` | string | Authenticated user session identifier. |
+        | `intermediary_id` | integer | Identifier of the intermediary Wallet Relying Party Service to be associated with the WRPRC. If omitted, no Intermediary is included in the certificate. |
+        | `intended_use_id` | integer | Identifier of the Intended Use for which the WRPRC will be generated. |
+        | `error_type` | string | Type of the error that occurred (e.g., "invalid_signature"). |
+
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - hash_pid
+                - intended_use_id
+                - error_type
+
+              properties:
+                hash_pid:
+                  type: string
+                  description: >
+                    Authenticated user session identifier.
+                  example: "abc123hash"
+
+                intermediary_id:
+                  type: integer
+                  description: >
+                    Optional identifier of the Intermediary to be associated
+                    with the Wallet Relying Party Registration Certificate.
+                    If omitted, no Intermediary is included in the certificate.
+                  example: 14
+
+                intended_use_id:
+                  type: integer
+                  description: >
+                    Identifier of the Intended Use for which the Wallet Relying
+                    Party Registration Certificate (WRPRC) will be generated.
+                  example: 1
+
+                error_type:
+                  type: string
+                  description: >
+                    Type of the error that occurred (e.g., "invalid_signature").
+                  example: "invalid_signature"
+
+      responses:
+        "200":
+          description: Certificate generated successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: success
+
+                  code:
+                    type: integer
+                    example: 200
+
+                  data:
+                    type: object
+                    properties:
+                      filename:
+                        type: string
+                        example: document_with_signature.json
+
+                      file_base64:
+                        type: string
+                        example: BASE64_ENCODED_SIGNED_DOCUMENT
+
+                      cose_base64:
+                        type: string
+                        example: BASE64_ENCODED_COSE
+
+        "400":
+          $ref: "#/components/responses/CertificateBadRequest"
+        "422":
+          $ref: "#/components/responses/CertificateLegacyData"
+        "500":
+          $ref: "#/components/responses/CertificateServerError"
+        "502":
+          $ref: "#/components/responses/CertificateUpstreamError"
+
   /wallet_rp/certificate:
     post:
       tags:
@@ -4039,7 +4032,7 @@ paths:
         | Parameter | Description |
         |-----------|-------------|
         | `hash_pid` | Authenticated user session identifier. |
-        | `wrp_id` | Identifier of the Wallet Relying Party for which the WRPAC will be generated. |
+        | `wrp_service_id` | Identifier of the Wallet Relying Party Service for which the WRPAC will be generated. The service must be associated with a Wallet Relying Party. |
         | `password` | Password used to protect the generated PKCS#12 container. |
 
       requestBody:
@@ -4050,7 +4043,7 @@ paths:
               type: object
               required:
                 - hash_pid
-                - wrp_id
+                - wrp_service_id
                 - password
               properties:
                 hash_pid:
@@ -4058,10 +4051,10 @@ paths:
                   description: Authenticated user session identifier.
                   example: "abc123hash"
 
-                wrp_id:
+                wrp_service_id:
                   type: integer
                   example: 5
-                  description: Wallet Relying Party identifier
+                  description: Wallet Relying Party Service identifier
 
                 password:
                   type: string
@@ -4112,7 +4105,7 @@ paths:
 
                   details:
                     type: string
-                    example: wrp_id
+                    example: wrp_service_id
 
         "401":
           description: Invalid hash_pid
@@ -4120,6 +4113,120 @@ paths:
         "403":
           description: Resource does not belong to the authenticated user
 
+        "422":
+          $ref: "#/components/responses/CertificateLegacyData"
+        "500":
+          description: Internal server error
+
+  /wallet_rp/certificate_error:
+    post:
+      tags:
+        - Certificates
+
+      summary: Generate Invalid Wallet Relying Party Attestation Certificate (WRPAC)
+
+      description: |
+        Generates a Invalid Wallet Relying Party Attestation Certificate (WRPAC)
+        for the specified Wallet Relying Party using EJBCA.
+
+        The generated certificate is returned as a PKCS#12 (.p12) file,
+        encoded in Base64.
+
+        ### Request Parameters
+
+        | Parameter | Description |
+        |-----------|-------------|
+        | `hash_pid` | Authenticated user session identifier. |
+        | `wrp_service_id` | Identifier of the Wallet Relying Party Service for which the WRPAC will be generated. The service must be associated with a Wallet Relying Party. |
+        | `password` | Password used to protect the generated PKCS#12 container. |
+        | `error_type` | Type of error that occurred (e.g., "invalid_signature", "expired"). |
+
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - hash_pid
+                - wrp_service_id
+                - password
+                - error_type
+              properties:
+                hash_pid:
+                  type: string
+                  description: Authenticated user session identifier.
+                  example: "abc123hash"
+
+                wrp_service_id:
+                  type: integer
+                  example: 5
+                  description: Wallet Relying Party Service identifier
+
+                password:
+                  type: string
+                  example: "StrongPassword123!"
+                  description: Password used to encrypt the generated PKCS#12 (.p12) file.
+
+                error_type:
+                  type: string
+                  example: "invalid_signature"
+                  description: Type of error that occurred.
+
+      responses:
+        "200":
+          description: Certificate generated successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: success
+
+                  code:
+                    type: integer
+                    example: 200
+
+                  data:
+                    type: object
+                    properties:
+                      filename:
+                        type: string
+                        example: document_with_signature.json
+
+                      file_base64:
+                        type: string
+                        example: BASE64_ENCODED_P12_FILE
+
+        "400":
+          description: Missing required fields
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: error
+
+                  message:
+                    type: string
+                    example: Missing required fields.
+
+                  details:
+                    type: string
+                    example: wrp_service_id
+
+        "401":
+          description: Invalid hash_pid
+
+        "403":
+          description: Resource does not belong to the authenticated user
+
+        "422":
+          $ref: "#/components/responses/CertificateLegacyData"
         "500":
           description: Internal server error
 
@@ -4207,9 +4314,29 @@ paths:
 
             The JWS payload contains an array of matching
             `WalletRelyingParty` objects as defined in the TS5 specification.
-          schema:
-            type: string
-            example: "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9..."
+
+            Each `WalletRelyingParty` object in the payload has the form:
+
+                {
+                  "tradeName": "Client A",
+                  "srvDescription": [{"lang": "en", "srvDescription": "Client service"}],
+                  "entitlements": ["https://uri.etsi.org/19475/Entitlement/Service_Provider"],
+                  "providesAttestations": ["dc+sd-jwt"],
+                  "isIntermediary": false,
+                  "usesIntermediary": true,
+                  "policyURI": "https://example.com/policy"
+                }
+
+            Service-level data (descriptions, entitlements, provided attestations,
+            intermediaries) is aggregated over all the Wallet Relying Party Services
+            of the WRP; `isIntermediary` is `true` if any of its services is an
+            intermediary. `entitlements` / `providesAttestations` are `null` when empty;
+            `usesIntermediary` is `true` or `null`.
+          content:
+            text/html:
+              schema:
+                type: string
+                example: "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9..."
 
   /wrp/{identifier}:
     get:
@@ -4242,11 +4369,17 @@ paths:
       responses:
         "200":
           description: |
-            Signed JWT containing the requested Wallet Relying Party object,
-            as defined in the TS5 specification.
-          schema:
-            type: string
-            example: "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9..."
+            JWS (ES256) signed response.
+
+            The JWS payload is an array with one `WalletRelyingParty` object: the
+            first Wallet Relying Party (lowest id) of the Legal Entity with this
+            identifier. The object is exactly the same as the corresponding item
+            returned by `GET /wrp` (same projection; see `GET /wrp`).
+          content:
+            text/html:
+              schema:
+                type: string
+                example: "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9..."
 
         "404":
           description: WRP not found
@@ -4286,7 +4419,7 @@ paths:
         | Parameter | Description |
         |-----------|-------------|
         | `identifier` | Wallet Relying Party identifier. |
-        | `claim_path` | JSON path of the claim to verify. |
+        | `claim_path` | DCQL claims path pointer of the claim to verify, as a JSON array (strings, non-negative integers or null). |
         | `credential_format` | Credential format as defined in TS5. |
         | `credential_meta` | Credential metadata associated with the credential. |
         | `intended_use_identifier` | Intended Use identifier to verify. |
@@ -4301,9 +4434,17 @@ paths:
 
         - in: query
           name: claim_path
-          description: Path of the claim
+          description: |
+            Path of the claim, as a non-empty JSON array whose elements are strings, non-negative
+            integers or null (DCQL claims path pointer, OpenID4VP 1.0, §7). Compared as a JSON value,
+            not as text.
           schema:
             type: string
+          examples:
+            name:
+              value: '["given_name"]'
+            allElements:
+              value: '["nationalities", null]'
 
         - in: query
           name: credential_format
@@ -4313,9 +4454,10 @@ paths:
 
         - in: query
           name: credential_meta
-          description: Metadata of the credential
+          description: Metadata of the credential, as a JSON object. Compared as a JSON value, so whitespace and key order do not matter.
           schema:
             type: string
+          example: '{"vct_values":["urn:eudi:pid:1"]}'
 
         - in: query
           name: intended_use_identifier
@@ -4331,12 +4473,17 @@ paths:
             The JWS payload contains either `true` or `false`, indicating whether
             the supplied Wallet Relying Party identifier, Intended Use, Credential
             and Claim combination exists, as defined in the TS5 specification.
-          schema:
-            type: string
-            example: "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9..."
+          content:
+            text/html:
+              schema:
+                type: string
+                example: "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9..."
 
         "400":
-          description: Missing required fields
+          description: |
+            Missing required fields, or `claim_path` / `credential_meta` is not valid
+            JSON of the expected type (a non-empty array of strings, non-negative integers
+            or nulls / an object).
           content:
             application/json:
               schema:
@@ -4351,6 +4498,481 @@ paths:
                   details:
                     type: string
                     example: identifier
+              examples:
+                invalid_claim_path:
+                  summary: Invalid claim_path
+                  value:
+                    status: error
+                    code: 400
+                    message: Invalid 'claim_path'. Expected a non-empty JSON array of strings, non-negative integers or nulls.
+                invalid_credential_meta:
+                  summary: Invalid credential_meta
+                  value:
+                    status: error
+                    code: 400
+                    message: Invalid 'credential_meta'. Expected a JSON object.
 
         "500":
           description: Internal server error
+
+components:
+  schemas:
+    Error:
+      type: object
+      properties:
+        status:
+          type: string
+          example: error
+        code:
+          type: integer
+        message:
+          type: string
+
+    PresentationPending:
+      type: object
+      properties:
+        status:
+          type: string
+          example: pending
+        code:
+          type: integer
+          example: 202
+        message:
+          type: string
+          example: The wallet has not yet presented the PID. Poll again later.
+
+    WalletRelyingPartyService:
+      type: object
+      description: Wallet Relying Party Service (TS5/TS6).
+      required:
+        - serviceTradeName
+        - serviceIdentifier
+        - supportURIs
+        - srvDescription
+        - email
+        - phone
+      properties:
+        serviceTradeName:
+          type: string
+          maxLength: 255
+          example: "My Wallet Service"
+        serviceIdentifier:
+          type: string
+          maxLength: 255
+          example: "my-wallet-service"
+        email:
+          type: string
+          maxLength: 255
+          example: "support@example.com"
+        phone:
+          type: string
+          maxLength: 255
+          example: "+351210000000"
+        isIntermediary:
+          type: boolean
+          default: false
+          description: Ignored (stored as false) when `usesIntermediary` is non-empty.
+        supportURIs:
+          type: array
+          items:
+            type: string
+            format: uri
+          example: ["https://support.example.com"]
+        srvDescription:
+          type: array
+          items:
+            type: object
+            required:
+              - lang
+              - content
+            properties:
+              lang:
+                type: string
+                description: One of the EU languages configured in the service.
+                example: "en"
+              content:
+                type: string
+                example: "Wallet authentication service"
+        intendedUse_ids:
+          type: array
+          description: Intended Uses owned by the user and not yet associated with another service.
+          uniqueItems: true
+          items:
+            type: integer
+            minimum: 1
+          example: [1]
+        entitlements:
+          type: array
+          description: Values from the configured Entitlement list.
+          items:
+            type: string
+          example: ["https://uri.etsi.org/19475/Entitlement/Service_Provider"]
+        subEntitlements:
+          type: array
+          description: Values from the configured Entitlement list.
+          items:
+            type: string
+          example: []
+        providesAttestations_ids:
+          type: array
+          uniqueItems: true
+          items:
+            type: integer
+            minimum: 1
+          example: [1]
+        usesIntermediary:
+          type: array
+          description: Wallet Relying Party Services owned by the user and flagged as intermediary.
+          uniqueItems: true
+          items:
+            type: integer
+            minimum: 1
+          example: []
+        servedWRPServices:
+          type: array
+          description: Wallet Relying Party Services owned by the user served by this service.
+          uniqueItems: true
+          items:
+            type: integer
+            minimum: 1
+          example: []
+
+    FullInfoWalletRelyingParty:
+      type: object
+      description: Wallet Relying Party as returned by `/list_full_info`.
+      properties:
+        wrp_id:
+          type: integer
+          example: 2
+        provider_id:
+          type: integer
+          example: 1
+        trade_name:
+          type: string
+          nullable: true
+          example: "Client A"
+        isPSB:
+          type: boolean
+        registryURI:
+          type: string
+          example: "https://registry.example.com"
+        SupervisoryAuthority:
+          type: object
+          nullable: true
+          properties:
+            name:
+              type: string
+            country:
+              type: string
+            email:
+              type: array
+              items:
+                type: string
+            phone:
+              type: array
+              items:
+                type: string
+            formURI:
+              type: array
+              items:
+                type: string
+        wallet_relying_party_service:
+          type: array
+          items:
+            $ref: "#/components/schemas/FullInfoWalletRelyingPartyService"
+        intended_use:
+          type: array
+          description: Full Intended Use objects (as in `/intended_use/list`) of all the services of this WRP.
+          items:
+            type: object
+            additionalProperties: true
+
+    FullInfoWalletRelyingPartyService:
+      type: object
+      description: Wallet Relying Party Service with all its data, as returned by `/list_full_info`.
+      properties:
+        wrp_service_id:
+          type: integer
+          example: 2
+        serviceTradeName:
+          type: string
+          example: "Client A"
+        serviceIdentifier:
+          type: string
+          example: "client-a"
+        isIntermediary:
+          type: boolean
+        entitlements:
+          type: array
+          items:
+            type: string
+        subEntitlements:
+          type: array
+          items:
+            type: string
+        srvDescription:
+          type: array
+          items:
+            type: object
+            properties:
+              lang:
+                type: string
+              content:
+                type: string
+        supportURI:
+          type: array
+          items:
+            type: string
+        usesIntermediary:
+          type: array
+          description: Intermediary Wallet Relying Party Service ids.
+          items:
+            type: integer
+        servedWRPServices:
+          type: array
+          description: Served Wallet Relying Party Service ids.
+          items:
+            type: integer
+        providedAttestation:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: integer
+              format:
+                type: string
+              meta:
+                type: string
+        intendedUses:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: integer
+              identifier:
+                type: string
+
+  responses:
+    CreateBadRequest:
+      description: >
+        Invalid or missing JSON body, missing required fields, wrong field types,
+        invalid hash_pid, referenced resource not found or not owned by the user,
+        or invalid data for one or more fields. No data was saved.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            status: error
+            code: 400
+            message: Invalid data for one or more fields. No data was saved.
+
+    CreateConflict:
+      description: A record with these values already exists. No data was saved.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            status: error
+            code: 409
+            message: A record with these values already exists. No data was saved.
+
+    CreateServerError:
+      description: Database or internal error. No data was saved.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            status: error
+            code: 500
+            message: Database error. No data was saved.
+
+    CertificateBadRequest:
+      description: >
+        Invalid request, or the Intended Use and its Wallet Relying Party lack
+        data required in a registration certificate. Detected before any call
+        to the Status List or the signer; no certificate is issued.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            missingFields:
+              summary: Missing required fields
+              value:
+                status: error
+                code: 400
+                message: Missing required fields.
+                data:
+                  missing_fields: ["intended_use_id"]
+            invalidHashPid:
+              summary: Invalid hash_pid
+              value:
+                status: error
+                code: 400
+                message: Invalid hash_pid
+            notOwned:
+              summary: Intended Use not owned by the user
+              value:
+                status: error
+                code: 400
+                message: Intended Use id 1 doesn't belong to this user
+            noService:
+              summary: Intended Use without a Wallet Relying Party Service
+              value:
+                status: error
+                code: 400
+                message: Intended Use id 1 doesn't have a Wallet Relying Party Service associated.
+            noPrivacyPolicy:
+              summary: Intended Use without privacy policy
+              value:
+                status: error
+                code: 400
+                message: Intended Use 1 has no privacy policy; a privacy policy is required to issue a registration certificate.
+            noSupportUri:
+              summary: Service without support URI
+              value:
+                status: error
+                code: 400
+                message: Wallet Relying Party Service 3 has no support URI; a support URI is required to issue a registration certificate.
+            noIdentifier:
+              summary: Legal Entity without identifier
+              value:
+                status: error
+                code: 400
+                message: Legal Entity has no identifier; an identifier is required to issue a registration certificate.
+            unsupportedIdentifierType:
+              summary: Identifier type not supported in certificates
+              value:
+                status: error
+                code: 400
+                message: Legal Entity identifier type 'urn:example' is not supported in registration certificates.
+            noLegalName:
+              summary: Legal person without legal name
+              value:
+                status: error
+                code: 400
+                message: Legal Entity has no legal name; a legal name is required to issue a registration certificate.
+            noPersonData:
+              summary: Legal Entity without legal or natural person data
+              value:
+                status: error
+                code: 400
+                message: Legal Entity has neither legal person nor natural person data; one of them is required to issue a registration certificate.
+            intermediary:
+              summary: Intermediary not valid for this service
+              value:
+                status: error
+                code: 400
+                message: The usesIntermediary ID 14 does not belong to this Wallet Relying Party
+
+    CertificateUpstreamError:
+      description: >
+        The Status List service or the signer is unreachable, timed out,
+        answered with an HTTP error or with an invalid response. When the
+        signer's error body has a `message`, it is included. No certificate is issued.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            statusListUnavailable:
+              summary: Status List unreachable or timed out
+              value:
+                status: error
+                code: 502
+                message: Status list service unavailable
+            statusListError:
+              summary: Status List answered with an HTTP error
+              value:
+                status: error
+                code: 502
+                message: Status list service error
+            statusListInvalid:
+              summary: Status List answer is not JSON or has no status_list
+              value:
+                status: error
+                code: 502
+                message: Status list service returned an invalid response
+            signerUnavailable:
+              summary: Signer unreachable or timed out
+              value:
+                status: error
+                code: 502
+                message: Signing service unavailable
+            signerError:
+              summary: Signer answered with an HTTP error and a message
+              value:
+                status: error
+                code: 502
+                message: "Signing service error: Invalid certificate chain"
+            signerInvalid:
+              summary: Signer answer without hashes or signed document
+              value:
+                status: error
+                code: 502
+                message: Signing service returned an invalid response
+
+    CertificateLegacyData:
+      description: >
+        A credential, claim or provided attestation of this request is stored in a
+        legacy format by an old version of `/credential/create` or
+        `/provided_attestation/create` (claim path as text such as `$.address`,
+        meta as a plain string, or valid JSON of the wrong type). The message names
+        the record to fix; it is listed with `"legacy": true` by `/credential/list`,
+        `/list_claim` or `/provided_attestation/list`. Nothing is signed and no
+        certificate is issued. `/wallet_rp/certificate` and
+        `/wallet_rp/certificate_error` only check provided attestations.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            legacyClaimPath:
+              summary: Claim path stored in a legacy format (/intended_use/certificate*)
+              value:
+                status: error
+                code: 422
+                message: "Credential 3, claim 4: path is stored in a legacy format ('$.address'); it must be a non-empty JSON array. Update the credential before issuing a certificate."
+            legacyCredentialMeta:
+              summary: Credential meta stored in a legacy format (/intended_use/certificate*)
+              value:
+                status: error
+                code: 422
+                message: "Credential 3: meta is stored in a legacy format ('pid'); it must be a JSON object. Update the credential before issuing a certificate."
+            legacyProvidedAttestationMeta:
+              summary: Provided attestation meta stored in a legacy format (all certificate routes)
+              value:
+                status: error
+                code: 422
+                message: "Provided attestation 61: meta is stored in a legacy format ('pid'); it must be a JSON object. Update the provided attestation before issuing a certificate."
+
+    CertificateServerError:
+      description: Database or internal error. No certificate is issued.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            internal:
+              summary: Unexpected error (details in the server log)
+              value:
+                status: error
+                code: 500
+                message: Internal server error. Please try again later.
+            retrieval:
+              summary: Intended Use, Wallet Relying Party or Legal Entity could not be read
+              value:
+                status: error
+                code: 500
+                message: Error retrieving Intended Use 1.
+            notSaved:
+              summary: Signed certificate could not be stored (/intended_use/certificate only)
+              value:
+                status: error
+                code: 500
+                message: Error saving the registration certificate.

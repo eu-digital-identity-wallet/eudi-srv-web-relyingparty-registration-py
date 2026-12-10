@@ -20,6 +20,7 @@ This models.py file contains functions related to queries to add data to DB (use
 
 """
 import json
+from contextlib import contextmanager
 
 import pymysql
 from app_config.config import ConfService
@@ -27,11 +28,82 @@ from db import get_db_connection as conn
 
 from app import logger
 
+class DatabaseError(Exception):
+    """Database error """
+
+class DuplicateError(DatabaseError):
+    """Duplicate key violation (errno 1062)."""
+
+class InvalidDataError(DatabaseError):
+    """Error caused by the submitted data (NULL, format, length, foreign key, check constraint)."""
+
+class DuplicateCredentialError(DuplicateError):
+    """Single-key violation when entering a credential."""
+
+_DUPLICATE_ERRNOS = (1062,)
+# 3819 = CHECK violation on MySQL 8, 4025 = CHECK violation on MariaDB
+_INVALID_DATA_ERRNOS = (1048, 1292, 1366, 1406, 1452, 3819, 4025)
+
+def _map_db_error(e):
+    errno = e.args[0] if e.args else None
+    if errno in _DUPLICATE_ERRNOS:
+        return DuplicateError(str(e))
+    if errno in _INVALID_DATA_ERRNOS:
+        return InvalidDataError(str(e))
+    return DatabaseError(str(e))
+
+@contextmanager
+def transaction():
+    connection = conn()
+    if connection is None:
+        raise DatabaseError("Could not connect to the database")
+
+    cursor = connection.cursor()
+    try:
+        yield cursor
+        connection.commit()
+    except pymysql.MySQLError as e:
+        connection.rollback()
+        logger.error(f"Database error, transaction rolled back: {e}")
+        raise _map_db_error(e) from e
+    except Exception:
+        connection.rollback()
+        logger.exception("Unexpected error, transaction rolled back")
+        raise
+    finally:
+        cursor.close()
+        connection.close()
+
 def serialize_json(value):
     return json.dumps(value) if value is not None else None
 
 def deserialize_json(value):
     return json.loads(value) if value else None
+
+def is_claim_path(value):
+    """A DCQL claims path pointer (OpenID4VP 1.0, §7): a non-empty list whose elements
+    are strings, non-negative integers or null (#52). bool is not an integer here."""
+    return isinstance(value, list) and bool(value) and all(
+        element is None
+        or isinstance(element, str)
+        or (isinstance(element, int) and not isinstance(element, bool) and element >= 0)
+        for element in value
+    )
+
+def deserialize_stored_json(value, expected_type):
+    """Decode a credential/provided attestation meta (dict) or a claim path (list).
+
+    Returns (value, legacy). Rows written by old versions of /credential/create
+    (path as text such as "$.address", meta as a plain string) are not JSON of
+    the expected type: they are returned as stored, with legacy=True (#51).
+    """
+    try:
+        decoded = deserialize_json(value)
+    except ValueError:
+        return value, True
+    if not isinstance(decoded, expected_type) or (expected_type is list and not decoded):
+        return value, True
+    return decoded, False
 
 def check_user(hash_pid):
     try:
@@ -96,17 +168,22 @@ def insert_user(hash_pid):
             connection.close()
 
 ## -legal person-insert
-def insert_legal_person(user_id):
+def insert_legal_person(user_id, cursor=None):
+    insert_query = "INSERT INTO legal_person (" \
+    "user_id) " \
+    "VALUES (%s)"
+    params = (user_id,)
+
+    if cursor is not None:
+        cursor.execute(insert_query, params)
+        return cursor.lastrowid
+
     try:
         connection = conn()
         if connection:
             cursor = connection.cursor()
-
-            insert_query = "INSERT INTO legal_person (" \
-            "user_id) " \
-            "VALUES (%s)"
             
-            cursor.execute(insert_query, (user_id,))
+            cursor.execute(insert_query, params)
             
             connection.commit()
             
@@ -122,18 +199,23 @@ def insert_legal_person(user_id):
             cursor.close()
             connection.close()
 
-def insert_legal_person_name(legal_person_id, name):
+def insert_legal_person_name(legal_person_id, name, cursor=None):
+    insert_query = "INSERT INTO legal_person_name (" \
+    "legal_person_id, " \
+    "name) " \
+    "VALUES (%s, %s)"
+    params = (legal_person_id, name,)
+
+    if cursor is not None:
+        cursor.execute(insert_query, params)
+        return cursor.lastrowid
+
     try:
         connection = conn()
         if connection:
             cursor = connection.cursor()
-
-            insert_query = "INSERT INTO legal_person_name (" \
-            "legal_person_id, " \
-            "name) " \
-            "VALUES (%s, %s)"
             
-            cursor.execute(insert_query, (legal_person_id, name,))
+            cursor.execute(insert_query, params)
             
             connection.commit()
             
@@ -150,18 +232,23 @@ def insert_legal_person_name(legal_person_id, name):
             connection.close()
 
 ## -legal person-update
-def associate_legal_person_law(legal_person_id, law_id):
+def associate_legal_person_law(legal_person_id, law_id, cursor=None):
+    insert_query = "INSERT INTO legal_person_law (" \
+    "legal_person_id, " \
+    "law_id) " \
+    "VALUES (%s, %s)"
+    params = (legal_person_id, law_id,)
+
+    if cursor is not None:
+        cursor.execute(insert_query, params)
+        return cursor.lastrowid
+
     try:
         connection = conn()
         if connection:
             cursor = connection.cursor()
-
-            insert_query = "INSERT INTO legal_person_law (" \
-            "legal_person_id, " \
-            "law_id) " \
-            "VALUES (%s, %s)"
             
-            cursor.execute(insert_query, (legal_person_id, law_id,))
+            cursor.execute(insert_query, params)
             
             connection.commit()
             
@@ -348,18 +435,23 @@ def check_legal_person(id):
     
             
 ## -law-insert
-def insert_law(legislative_identifier, user_id):
+def insert_law(legislative_identifier, user_id, cursor=None):
+    insert_query = "INSERT INTO law (" \
+    "legislative_identifier, " \
+    "user_id) " \
+    "VALUES (%s, %s)"
+    params = (legislative_identifier, user_id,)
+
+    if cursor is not None:
+        cursor.execute(insert_query, params)
+        return cursor.lastrowid
+
     try:
         connection = conn()
         if connection:
             cursor = connection.cursor()
-
-            insert_query = "INSERT INTO law (" \
-            "legislative_identifier, " \
-            "user_id) " \
-            "VALUES (%s, %s)"
             
-            cursor.execute(insert_query, (legislative_identifier, user_id,))
+            cursor.execute(insert_query, params)
             
             connection.commit()
             
@@ -374,18 +466,23 @@ def insert_law(legislative_identifier, user_id):
             cursor.close()
             connection.close()
 
-def insert_law_legal_basis(law_id, legal_basis):
+def insert_law_legal_basis(law_id, legal_basis, cursor=None):
+    insert_query = "INSERT INTO law_legal_basis (" \
+    "law_id, " \
+    "legal_basis) " \
+    "VALUES (%s, %s)"
+    params = (law_id, legal_basis,)
+
+    if cursor is not None:
+        cursor.execute(insert_query, params)
+        return cursor.lastrowid
+
     try:
         connection = conn()
         if connection:
             cursor = connection.cursor()
-
-            insert_query = "INSERT INTO law_legal_basis (" \
-            "law_id, " \
-            "legal_basis) " \
-            "VALUES (%s, %s)"
             
-            cursor.execute(insert_query, (law_id, legal_basis,))
+            cursor.execute(insert_query, params)
             
             connection.commit()
             
@@ -484,21 +581,26 @@ def check_law(id):
 
 
 ## -natural person-insert
-def insert_natural_person(family_name, given_name, date_of_birth, place_of_birth, user_id):
+def insert_natural_person(family_name, given_name, date_of_birth, place_of_birth, user_id, cursor=None):
+    insert_query = "INSERT INTO natural_person (" \
+    "family_name, " \
+    "given_name, " \
+    "date_of_birth, " \
+    "place_of_birth, " \
+    "user_id) " \
+    "VALUES (%s, %s, %s, %s, %s)"
+    params = (family_name, given_name, date_of_birth, place_of_birth, user_id)
+
+    if cursor is not None:
+        cursor.execute(insert_query, params)
+        return cursor.lastrowid
+
     try:
         connection = conn()
         if connection:
             cursor = connection.cursor()
-
-            insert_query = "INSERT INTO natural_person (" \
-            "family_name, " \
-            "given_name, " \
-            "date_of_birth, " \
-            "place_of_birth, " \
-            "user_id) " \
-            "VALUES (%s, %s, %s, %s, %s)"
             
-            cursor.execute(insert_query, (family_name, given_name, date_of_birth, place_of_birth, user_id))
+            cursor.execute(insert_query, params)
             
             connection.commit()
             
@@ -626,20 +728,25 @@ def check_natural_person(id):
             connection.close()
     
 ## -legal entity-insert
-def insert_legal_entity(legalPerson, naturalPerson, country, user_id):
+def insert_legal_entity(legalPerson, naturalPerson, country, user_id, cursor=None):
+    insert_query = "INSERT INTO legal_entity (" \
+    "legal_person_id, " \
+    "natural_person_id, " \
+    "country, " \
+    "user_id) " \
+    "VALUES (%s, %s, %s, %s)"
+    params = (legalPerson, naturalPerson, country, user_id,)
+
+    if cursor is not None:
+        cursor.execute(insert_query, params)
+        return cursor.lastrowid
+
     try:
         connection = conn()
         if connection:
             cursor = connection.cursor()
-
-            insert_query = "INSERT INTO legal_entity (" \
-            "legal_person_id, " \
-            "natural_person_id, " \
-            "country, " \
-            "user_id) " \
-            "VALUES (%s, %s, %s, %s)"
             
-            cursor.execute(insert_query, (legalPerson, naturalPerson, country, user_id,))
+            cursor.execute(insert_query, params)
             
             connection.commit()
             
@@ -655,18 +762,23 @@ def insert_legal_entity(legalPerson, naturalPerson, country, user_id):
             cursor.close()
             connection.close()
 
-def insert_legal_entity_identifier(legal_entity_id, identifier_id):
+def insert_legal_entity_identifier(legal_entity_id, identifier_id, cursor=None):
+    insert_query = "INSERT INTO legal_entity_identifier (" \
+    "legal_entity_id, " \
+    "identifier_id) " \
+    "VALUES (%s, %s)"
+    params = (legal_entity_id, identifier_id,)
+
+    if cursor is not None:
+        cursor.execute(insert_query, params)
+        return cursor.lastrowid
+
     try:
         connection = conn()
         if connection:
             cursor = connection.cursor()
-
-            insert_query = "INSERT INTO legal_entity_identifier (" \
-            "legal_entity_id, " \
-            "identifier_id) " \
-            "VALUES (%s, %s)"
             
-            cursor.execute(insert_query, (legal_entity_id, identifier_id,))
+            cursor.execute(insert_query, params)
             
             connection.commit()
             
@@ -682,18 +794,23 @@ def insert_legal_entity_identifier(legal_entity_id, identifier_id):
             cursor.close()
             connection.close()
 
-def insert_legal_entity_postal_address(legal_entity_id, address):
+def insert_legal_entity_postal_address(legal_entity_id, address, cursor=None):
+    insert_query = "INSERT INTO legal_entity_postal_address (" \
+    "legal_entity_id, " \
+    "address) " \
+    "VALUES (%s, %s)"
+    params = (legal_entity_id, address,)
+
+    if cursor is not None:
+        cursor.execute(insert_query, params)
+        return cursor.lastrowid
+
     try:
         connection = conn()
         if connection:
             cursor = connection.cursor()
-
-            insert_query = "INSERT INTO legal_entity_postal_address (" \
-            "legal_entity_id, " \
-            "address) " \
-            "VALUES (%s, %s)"
             
-            cursor.execute(insert_query, (legal_entity_id, address,))
+            cursor.execute(insert_query, params)
             
             connection.commit()
             
@@ -709,18 +826,23 @@ def insert_legal_entity_postal_address(legal_entity_id, address):
             cursor.close()
             connection.close()
             
-def insert_legal_entity_info_uri(legal_entity_id, uri):
+def insert_legal_entity_info_uri(legal_entity_id, uri, cursor=None):
+    insert_query = "INSERT INTO legal_entity_info_uri (" \
+    "legal_entity_id, " \
+    "uri) " \
+    "VALUES (%s, %s)"
+    params = (legal_entity_id, uri,)
+
+    if cursor is not None:
+        cursor.execute(insert_query, params)
+        return cursor.lastrowid
+
     try:
         connection = conn()
         if connection:
             cursor = connection.cursor()
-
-            insert_query = "INSERT INTO legal_entity_info_uri (" \
-            "legal_entity_id, " \
-            "uri) " \
-            "VALUES (%s, %s)"
             
-            cursor.execute(insert_query, (legal_entity_id, uri,))
+            cursor.execute(insert_query, params)
             
             connection.commit()
             
@@ -736,18 +858,23 @@ def insert_legal_entity_info_uri(legal_entity_id, uri):
             cursor.close()
             connection.close()  
 
-def insert_legal_entity_email(legal_entity_id, email):
+def insert_legal_entity_email(legal_entity_id, email, cursor=None):
+    insert_query = "INSERT INTO legal_entity_email (" \
+    "legal_entity_id, " \
+    "email) " \
+    "VALUES (%s, %s)"
+    params = (legal_entity_id, email,)
+
+    if cursor is not None:
+        cursor.execute(insert_query, params)
+        return cursor.lastrowid
+
     try:
         connection = conn()
         if connection:
             cursor = connection.cursor()
-
-            insert_query = "INSERT INTO legal_entity_email (" \
-            "legal_entity_id, " \
-            "email) " \
-            "VALUES (%s, %s)"
             
-            cursor.execute(insert_query, (legal_entity_id, email,))
+            cursor.execute(insert_query, params)
             
             connection.commit()
             
@@ -763,18 +890,23 @@ def insert_legal_entity_email(legal_entity_id, email):
             cursor.close()
             connection.close()
             
-def insert_legal_entity_phone(legal_entity_id, phone):
+def insert_legal_entity_phone(legal_entity_id, phone, cursor=None):
+    insert_query = "INSERT INTO legal_entity_phone (" \
+    "legal_entity_id, " \
+    "phone) " \
+    "VALUES (%s, %s)"
+    params = (legal_entity_id, phone,)
+
+    if cursor is not None:
+        cursor.execute(insert_query, params)
+        return cursor.lastrowid
+
     try:
         connection = conn()
         if connection:
             cursor = connection.cursor()
-
-            insert_query = "INSERT INTO legal_entity_phone (" \
-            "legal_entity_id, " \
-            "phone) " \
-            "VALUES (%s, %s)"
             
-            cursor.execute(insert_query, (legal_entity_id, phone,))
+            cursor.execute(insert_query, params)
             
             connection.commit()
             
@@ -1156,19 +1288,24 @@ def get_identifiers_legal_entity(legal_entity_id):
             connection.close()
 
 ## -identifier-insert
-def insert_identifier(identifier, type, user_id):
+def insert_identifier(identifier, type, user_id, cursor=None):
+    insert_query = "INSERT INTO identifier (" \
+    "identifier, " \
+    "type, " \
+    "user_id) " \
+    "VALUES (%s, %s, %s)"
+    params = (identifier, type, user_id,)
+
+    if cursor is not None:
+        cursor.execute(insert_query, params)
+        return cursor.lastrowid
+
     try:
         connection = conn()
         if connection:
             cursor = connection.cursor()
-
-            insert_query = "INSERT INTO identifier (" \
-            "identifier, " \
-            "type, " \
-            "user_id) " \
-            "VALUES (%s, %s, %s)"
             
-            cursor.execute(insert_query, (identifier, type, user_id,))
+            cursor.execute(insert_query, params)
             
             connection.commit()
             
@@ -1251,19 +1388,24 @@ def check_identifier(id):
             connection.close()
     
 ## -provider-insert
-def insert_provider(legal_entity_id, provider_type, user_id):
+def insert_provider(legal_entity_id, provider_type, user_id, cursor=None):
+    insert_query = "INSERT INTO provider (" \
+    "legal_entity_id, " \
+    "provider_type, " \
+    "user_id) " \
+    "VALUES (%s, %s, %s)"
+    params = (legal_entity_id, provider_type, user_id,)
+
+    if cursor is not None:
+        cursor.execute(insert_query, params)
+        return cursor.lastrowid
+
     try:
         connection = conn()
         if connection:
             cursor = connection.cursor()
-
-            insert_query = "INSERT INTO provider (" \
-            "legal_entity_id, " \
-            "provider_type, " \
-            "user_id) " \
-            "VALUES (%s, %s, %s)"
             
-            cursor.execute(insert_query, (legal_entity_id, provider_type, user_id,))
+            cursor.execute(insert_query, params)
             
             connection.commit()
             
@@ -1279,18 +1421,23 @@ def insert_provider(legal_entity_id, provider_type, user_id):
             cursor.close()
             connection.close()
 
-def insert_provider_x5c(provider_id, certificate):
+def insert_provider_x5c(provider_id, certificate, cursor=None):
+    insert_query = "INSERT INTO provider_x5c (" \
+    "provider_id, " \
+    "certificate) " \
+    "VALUES (%s, %s)"
+    params = (provider_id, certificate,)
+
+    if cursor is not None:
+        cursor.execute(insert_query, params)
+        return cursor.lastrowid
+
     try:
         connection = conn()
         if connection:
             cursor = connection.cursor()
-
-            insert_query = "INSERT INTO provider_x5c (" \
-            "provider_id, " \
-            "certificate) " \
-            "VALUES (%s, %s)"
             
-            cursor.execute(insert_query, (provider_id, certificate,))
+            cursor.execute(insert_query, params)
             
             connection.commit()
             
@@ -1445,19 +1592,24 @@ def get_provider_policy(provider_id):
             connection.close()
 
 ## -policy-insert
-def insert_policy(policy_uri, type, user_id):
+def insert_policy(policy_uri, type, user_id, cursor=None):
+    insert_query = "INSERT INTO policy (" \
+    "policy_uri, " \
+    "type, " \
+    "user_id) " \
+    "VALUES (%s, %s, %s)"
+    params = (policy_uri, type, user_id,)
+
+    if cursor is not None:
+        cursor.execute(insert_query, params)
+        return cursor.lastrowid
+
     try:
         connection = conn()
         if connection:
             cursor = connection.cursor()
-
-            insert_query = "INSERT INTO policy (" \
-            "policy_uri, " \
-            "type, " \
-            "user_id) " \
-            "VALUES (%s, %s, %s)"
             
-            cursor.execute(insert_query, (policy_uri, type, user_id,))
+            cursor.execute(insert_query, params)
             
             connection.commit()
             
@@ -1540,18 +1692,23 @@ def check_policy(id):
             cursor.close()
             connection.close()
 
-def insert_provider_policy(provider_id, policy_id):
+def insert_provider_policy(provider_id, policy_id, cursor=None):
+    insert_query = "INSERT INTO provider_policy (" \
+    "provider_id, " \
+    "policy_id) " \
+    "VALUES (%s, %s)"
+    params = (provider_id, policy_id,)
+
+    if cursor is not None:
+        cursor.execute(insert_query, params)
+        return cursor.lastrowid
+
     try:
         connection = conn()
         if connection:
             cursor = connection.cursor()
-
-            insert_query = "INSERT INTO provider_policy (" \
-            "provider_id, " \
-            "policy_id) " \
-            "VALUES (%s, %s)"
             
-            cursor.execute(insert_query, (provider_id, policy_id,))
+            cursor.execute(insert_query, params)
             
             connection.commit()
             
@@ -1605,19 +1762,24 @@ def delete_provider_policy(provider_id, policy_ids):
             connection.close()
 
 ## -supervisory authority-insert
-def insert_supervisory_authority(name, country, user_id):
+def insert_supervisory_authority(name, country, user_id, cursor=None):
+    insert_query = "INSERT INTO supervisory_authority (" \
+    "name, " \
+    "country, " \
+    "user_id) " \
+    "VALUES (%s, %s, %s)"
+    params = (name, country, user_id,)
+
+    if cursor is not None:
+        cursor.execute(insert_query, params)
+        return cursor.lastrowid
+
     try:
         connection = conn()
         if connection:
             cursor = connection.cursor()
-
-            insert_query = "INSERT INTO supervisory_authority (" \
-            "name, " \
-            "country, " \
-            "user_id) " \
-            "VALUES (%s, %s, %s)"
             
-            cursor.execute(insert_query, (name, country, user_id,))
+            cursor.execute(insert_query, params)
             
             connection.commit()
             
@@ -1633,18 +1795,23 @@ def insert_supervisory_authority(name, country, user_id):
             cursor.close()
             connection.close()
 
-def insert_supervisory_authority_phone(authority_id, phone):
+def insert_supervisory_authority_phone(authority_id, phone, cursor=None):
+    insert_query = "INSERT INTO supervisory_authority_phone (" \
+    "authority_id, " \
+    "phone) " \
+    "VALUES (%s, %s)"
+    params = (authority_id, phone,)
+
+    if cursor is not None:
+        cursor.execute(insert_query, params)
+        return cursor.lastrowid
+
     try:
         connection = conn()
         if connection:
             cursor = connection.cursor()
-
-            insert_query = "INSERT INTO supervisory_authority_phone (" \
-            "authority_id, " \
-            "phone) " \
-            "VALUES (%s, %s)"
             
-            cursor.execute(insert_query, (authority_id, phone,))
+            cursor.execute(insert_query, params)
             
             connection.commit()
             
@@ -1660,18 +1827,23 @@ def insert_supervisory_authority_phone(authority_id, phone):
             cursor.close()
             connection.close()
             
-def insert_supervisory_authority_formuri(authority_id, formURI):
+def insert_supervisory_authority_formuri(authority_id, formURI, cursor=None):
+    insert_query = "INSERT INTO supervisory_authority_formuri (" \
+    "authority_id, " \
+    "formURI) " \
+    "VALUES (%s, %s)"
+    params = (authority_id, formURI,)
+
+    if cursor is not None:
+        cursor.execute(insert_query, params)
+        return cursor.lastrowid
+
     try:
         connection = conn()
         if connection:
             cursor = connection.cursor()
-
-            insert_query = "INSERT INTO supervisory_authority_formuri (" \
-            "authority_id, " \
-            "formURI) " \
-            "VALUES (%s, %s)"
             
-            cursor.execute(insert_query, (authority_id, formURI,))
+            cursor.execute(insert_query, params)
             
             connection.commit()
             
@@ -1687,18 +1859,23 @@ def insert_supervisory_authority_formuri(authority_id, formURI):
             cursor.close()
             connection.close()
                         
-def insert_supervisory_authority_email(authority_id, email):
+def insert_supervisory_authority_email(authority_id, email, cursor=None):
+    insert_query = "INSERT INTO supervisory_authority_email (" \
+    "authority_id, " \
+    "email) " \
+    "VALUES (%s, %s)"
+    params = (authority_id, email,)
+
+    if cursor is not None:
+        cursor.execute(insert_query, params)
+        return cursor.lastrowid
+
     try:
         connection = conn()
         if connection:
             cursor = connection.cursor()
-
-            insert_query = "INSERT INTO supervisory_authority_email (" \
-            "authority_id, " \
-            "email) " \
-            "VALUES (%s, %s)"
             
-            cursor.execute(insert_query, (authority_id, email,))
+            cursor.execute(insert_query, params)
             
             connection.commit()
             
@@ -1806,201 +1983,337 @@ def check_supervisory_authority(id):
             connection.close()
 
 ## -wrp-insert
-def insert_wrp(provider_id, trade_name, ispsb, regristry_uri, is_intermediary, supervisory_authority_id, user_id):
+def insert_wrp(provider_id, trade_name, ispsb, regristry_uri, supervisory_authority_id, user_id, cursor=None):
+    insert_query = "INSERT INTO wallet_relying_party (" \
+    "provider_id, " \
+    "trade_name, " \
+    "is_psb, " \
+    "registry_uri, " \
+    "supervisory_authority_id, " \
+    "user_id) " \
+    "VALUES (%s, %s, %s, %s, %s, %s)"
+    params = (provider_id, trade_name, ispsb, regristry_uri, supervisory_authority_id, user_id,)
+
+    if cursor is not None:
+        cursor.execute(insert_query, params)
+        return cursor.lastrowid
+
     try:
         connection = conn()
         if connection:
             cursor = connection.cursor()
 
-            insert_query = "INSERT INTO wallet_relying_party (" \
-            "provider_id, " \
-            "trade_name, " \
-            "is_psb, " \
-            "registry_uri, " \
-            "is_intermediary, " \
-            "supervisory_authority_id, " \
-            "user_id) " \
-            "VALUES (%s, %s, %s, %s, %s, %s, %s)"
-            
-            cursor.execute(insert_query, (provider_id, trade_name, ispsb, regristry_uri, is_intermediary, supervisory_authority_id, user_id,))
-            
+            cursor.execute(insert_query, params)
+
             connection.commit()
-            
-            extra = {'code'} 
+
+            extra = {'code'}
             logger.info(f"Wallet Relying Party successfully added. New Wallet Relying Party ID: {cursor.lastrowid} - {user_id}")
             return cursor.lastrowid
 
     except pymysql.MySQLError as e:
-        extra = {'code'} 
+        extra = {'code'}
         logger.error(f"Error inserting Wallet Relying Party : {e} - {user_id}")
     finally:
         if connection:
             cursor.close()
             connection.close()
-             
-def insert_wrp_entitlement(wrp_id, entitlement):
+
+def insert_wrp_service(wallet_relying_party_id, service_trade_name, service_identifier, email, phone, is_intermediary, user_id, cursor=None):
+    insert_query = "INSERT INTO wallet_relying_party_service (" \
+    "wallet_relying_party_id, " \
+    "service_trade_name, " \
+    "service_identifier, " \
+    "email, " \
+    "phone, " \
+    "is_intermediary, " \
+    "user_id) " \
+    "VALUES (%s, %s, %s, %s, %s, %s, %s)"
+    params = (wallet_relying_party_id, service_trade_name, service_identifier, email, phone, is_intermediary, user_id,)
+
+    if cursor is not None:
+        cursor.execute(insert_query, params)
+        return cursor.lastrowid
+
     try:
         connection = conn()
         if connection:
             cursor = connection.cursor()
 
-            insert_query = "INSERT INTO wrp_entitlement (" \
-            "wrp_id, " \
-            "entitlement) " \
-            "VALUES (%s, %s)"
-            
-            cursor.execute(insert_query, (wrp_id, entitlement,))
-            
+            cursor.execute(insert_query, params)
+
             connection.commit()
-            
-            extra = {'code'} 
+
+            extra = {'code'}
+            logger.info(f"Wallet Relying Party Service successfully added. New Wallet Relying Party Service ID: {cursor.lastrowid} - {user_id}")
+            return cursor.lastrowid
+
+    except pymysql.MySQLError as e:
+        extra = {'code'}
+        logger.error(f"Error inserting Wallet Relying Party Service : {e} - {user_id}")
+    finally:
+        if connection:
+            cursor.close()
+            connection.close()
+
+def insert_wrp_entitlement(wrp_service_id, entitlement, cursor=None):
+    insert_query = "INSERT INTO wrp_entitlement (" \
+    "wrp_service_id, " \
+    "entitlement) " \
+    "VALUES (%s, %s)"
+    params = (wrp_service_id, entitlement,)
+
+    if cursor is not None:
+        cursor.execute(insert_query, params)
+        return cursor.lastrowid
+
+    try:
+        connection = conn()
+        if connection:
+            cursor = connection.cursor()
+
+            cursor.execute(insert_query, params)
+
+            connection.commit()
+
+            extra = {'code'}
             logger.info(f"Wallet Relying Party Entitlement successfully added. New Wallet Relying Party Entitlement  ID: {cursor.lastrowid}")
             return cursor.lastrowid
 
     except pymysql.MySQLError as e:
-        extra = {'code'} 
+        extra = {'code'}
         logger.error(f"Error inserting Wallet Relying Party Entitlement : {e}")
     finally:
         if connection:
             cursor.close()
             connection.close()
-            
-def insert_wrp_intermediary(wrp_id, intermediary_wrp_id):
+
+def insert_wrp_intermediary(wrp_service_id, intermediary_wrp_id, cursor=None):
+    insert_query = "INSERT INTO wrp_intermediary (" \
+    "wrp_service_id, " \
+    "intermediary_wrp_id) " \
+    "VALUES (%s, %s)"
+    params = (wrp_service_id, intermediary_wrp_id,)
+
+    if cursor is not None:
+        cursor.execute(insert_query, params)
+        return cursor.lastrowid
+
     try:
         connection = conn()
         if connection:
             cursor = connection.cursor()
 
-            insert_query = "INSERT INTO wrp_intermediary (" \
-            "wrp_id, " \
-            "intermediary_wrp_id) " \
-            "VALUES (%s, %s)"
-            
-            cursor.execute(insert_query, (wrp_id, intermediary_wrp_id,))
-            
+            cursor.execute(insert_query, params)
+
             connection.commit()
-            
-            extra = {'code'} 
+
+            extra = {'code'}
             logger.info(f"Wallet Relying Party Intermediary successfully added. New Wallet Relying Party Intermediary  ID: {cursor.lastrowid}")
             return cursor.lastrowid
 
     except pymysql.MySQLError as e:
-        extra = {'code'} 
+        extra = {'code'}
         logger.error(f"Error inserting Wallet Relying Party Intermediary : {e}")
     finally:
         if connection:
             cursor.close()
             connection.close()
-            
-def insert_wrp_srv_description(wrp_id, mls_id):
+
+def insert_wrp_srv_description(wrp_service_id, mls_id, cursor=None):
+    insert_query = "INSERT INTO wrp_srv_description (" \
+    "wrp_service_id, " \
+    "mls_id) " \
+    "VALUES (%s, %s)"
+    params = (wrp_service_id, mls_id,)
+
+    if cursor is not None:
+        cursor.execute(insert_query, params)
+        return cursor.lastrowid
+
     try:
         connection = conn()
         if connection:
             cursor = connection.cursor()
 
-            insert_query = "INSERT INTO wrp_srv_description (" \
-            "wrp_id, " \
-            "mls_id) " \
-            "VALUES (%s, %s)"
-            
-            cursor.execute(insert_query, (wrp_id, mls_id,))
-            
+            cursor.execute(insert_query, params)
+
             connection.commit()
-            
-            extra = {'code'} 
+
+            extra = {'code'}
             logger.info(f"Wallet Relying Party Srv Description successfully added. New Wallet Relying Party Srv Description  ID: {cursor.lastrowid}")
             return cursor.lastrowid
 
     except pymysql.MySQLError as e:
-        extra = {'code'} 
+        extra = {'code'}
         logger.error(f"Error inserting Wallet Relying Party Srv Description : {e}")
     finally:
         if connection:
             cursor.close()
             connection.close()
-            
-def insert_wrp_support_uri(wrp_id, uri):
+
+def insert_wrp_support_uri(wrp_service_id, uri, cursor=None):
+    insert_query = "INSERT INTO wrp_support_uri (" \
+    "wrp_service_id, " \
+    "uri) " \
+    "VALUES (%s, %s)"
+    params = (wrp_service_id, uri,)
+
+    if cursor is not None:
+        cursor.execute(insert_query, params)
+        return cursor.lastrowid
+
     try:
         connection = conn()
         if connection:
             cursor = connection.cursor()
 
-            insert_query = "INSERT INTO wrp_support_uri (" \
-            "wrp_id, " \
-            "uri) " \
-            "VALUES (%s, %s)"
-            
-            cursor.execute(insert_query, (wrp_id, uri,))
-            
+            cursor.execute(insert_query, params)
+
             connection.commit()
-            
-            extra = {'code'} 
+
+            extra = {'code'}
             logger.info(f"Wallet Relying Party Support Uri successfully added. New Wallet Relying Party Support Uri  ID: {cursor.lastrowid}")
             return cursor.lastrowid
 
     except pymysql.MySQLError as e:
-        extra = {'code'} 
+        extra = {'code'}
         logger.error(f"Error inserting Wallet Relying Party Support Uri : {e}")
     finally:
         if connection:
             cursor.close()
             connection.close()
 
-def insert_wrp_provided_attestation(wrp_id, provided_attestation_id):
+def insert_wrp_provided_attestation(wrp_service_id, provided_attestation_id, cursor=None):
+    insert_query = "INSERT INTO wrp_provided_attestation (" \
+    "wrp_service_id, " \
+    "provided_attestation_id) " \
+    "VALUES (%s, %s)"
+    params = (wrp_service_id, provided_attestation_id,)
+
+    if cursor is not None:
+        cursor.execute(insert_query, params)
+        return cursor.lastrowid
+
     try:
         connection = conn()
         if connection:
             cursor = connection.cursor()
 
-            insert_query = "INSERT INTO wrp_provided_attestation (" \
-            "wrp_id, " \
-            "provided_attestation_id) " \
-            "VALUES (%s, %s)"
-            
-            cursor.execute(insert_query, (wrp_id, provided_attestation_id,))
-            
+            cursor.execute(insert_query, params)
+
             connection.commit()
-            
-            extra = {'code'} 
-            logger.info(f"Wallet Relying Party Provided Attestation successfully added. New Wallet Relying Party Provided Attestation  ID: {cursor.lastrowid}")
+
+            extra = {'code'}
+            logger.info(f"Wallet Relying Party Service Provided Attestation successfully added. New Wallet Relying Party Service Provided Attestation ID: {cursor.lastrowid}")
             return cursor.lastrowid
 
     except pymysql.MySQLError as e:
-        extra = {'code'} 
+        extra = {'code'}
         logger.error(f"Error inserting Wallet Relying Party Provided Attestation : {e}")
     finally:
         if connection:
             cursor.close()
             connection.close()
 
-def insert_wrp_intended_use(wrp_id, intended_use_id):
+def insert_wrp_intended_use(wrp_service_id, intended_use_id, cursor=None):
+    insert_query = "INSERT INTO wrp_intended_use (" \
+    "wrp_service_id, " \
+    "intended_use_id) " \
+    "VALUES (%s, %s)"
+    params = (wrp_service_id, intended_use_id,)
+
+    if cursor is not None:
+        cursor.execute(insert_query, params)
+        return cursor.lastrowid
+
     try:
         connection = conn()
         if connection:
             cursor = connection.cursor()
 
-            insert_query = "INSERT INTO wrp_intended_use (" \
-            "wrp_id, " \
-            "intended_use_id) " \
-            "VALUES (%s, %s)"
-            
-            cursor.execute(insert_query, (wrp_id, intended_use_id,))
-            
+            cursor.execute(insert_query, params)
+
             connection.commit()
-            
-            extra = {'code'} 
+
+            extra = {'code'}
             logger.info(f"Wallet Relying Party Intended Use successfully added. New Wallet Relying Party Intended Use  ID: {cursor.lastrowid}")
             return cursor.lastrowid
 
     except pymysql.MySQLError as e:
-        extra = {'code'} 
+        extra = {'code'}
         logger.error(f"Error inserting Wallet Relying Party Intended Use : {e}")
     finally:
         if connection:
             cursor.close()
             connection.close()
 
-def delete_wrp_intended_use(wrp_id, intended_use_ids):
+def _insert_wrp_service_tree(cursor, wallet_relying_party_id, svc, user_id):
+    """Writes a Wallet Relying Party Service and all its child rows using the given cursor (no commit)."""
+    # isIntermediary is already normalized by the route (False when the service uses intermediaries)
+    wrp_service_id = insert_wrp_service(wallet_relying_party_id, svc["serviceTradeName"], svc["serviceIdentifier"],
+                                        svc["email"], svc["phone"], svc["isIntermediary"], user_id, cursor=cursor)
+
+    for entitlement in svc["entitlements"]:
+        insert_wrp_entitlement(wrp_service_id, entitlement, cursor=cursor)
+
+    for sub_entitlement in svc["subEntitlements"]:
+        insert_wrp_sub_entitlement(wrp_service_id, sub_entitlement, cursor=cursor)
+
+    for intermediary_wrp_service_id in svc["usesIntermediary"]:
+        insert_wrp_intermediary(wrp_service_id, intermediary_wrp_service_id, cursor=cursor)
+
+    for uri in svc["supportURIs"]:
+        insert_wrp_support_uri(wrp_service_id, uri, cursor=cursor)
+
+    for srv_description in svc["srvDescription"]:
+        mls_id = insert_multilanguage_string(srv_description["lang"], srv_description["content"], user_id, cursor=cursor)
+        insert_wrp_srv_description(wrp_service_id, mls_id, cursor=cursor)
+
+    for provided_attestation_id in svc["providesAttestations_ids"]:
+        insert_wrp_provided_attestation(wrp_service_id, provided_attestation_id, cursor=cursor)
+
+    for intended_use_id in svc["intendedUse_ids"]:
+        insert_wrp_intended_use(wrp_service_id, intended_use_id, cursor=cursor)
+
+    for served_wrp_service_id in svc["servedWRPServices"]:
+        insert_wrp_servedwrpservices(wrp_service_id, served_wrp_service_id, cursor=cursor)
+
+    return wrp_service_id
+
+def insert_wrps_with_services_atomic(wrps, user_id):
+    """Creates Wallet Relying Parties and their services in a single transaction.
+
+    Returns a list of (wrp_id, [wrp_service_id, ...]) in request order.
+    """
+    created = []
+
+    with transaction() as cursor:
+        for wrp in wrps:
+            wrp_id = insert_wrp(wrp["provider_id"], wrp["tradeName"], wrp["isPSB"], wrp["registryURI"],
+                                wrp["supervisoryAuthority"], user_id, cursor=cursor)
+            wrp_service_ids = []
+
+            for svc in wrp["WalletRelyingPartyService"]:
+                wrp_service_ids.append(_insert_wrp_service_tree(cursor, wrp_id, svc, user_id))
+
+            created.append((wrp_id, wrp_service_ids))
+
+    logger.info(f"Wallet Relying Parties successfully added. IDs: {created} - {user_id}")
+    return created
+
+def insert_wrp_services_atomic(wallet_relying_party_id, services, user_id):
+    """Creates Wallet Relying Party Services for an existing Wallet Relying Party in a single transaction."""
+    wrp_service_ids = []
+
+    with transaction() as cursor:
+        for svc in services:
+            wrp_service_ids.append(_insert_wrp_service_tree(cursor, wallet_relying_party_id, svc, user_id))
+
+    logger.info(f"Wallet Relying Party Services successfully added. IDs: {wrp_service_ids} - {user_id}")
+    return wrp_service_ids
+
+def delete_wrp_intended_use(wrp_service_id, intended_use_ids):
     if not intended_use_ids:
         return 0
 
@@ -2012,10 +2325,10 @@ def delete_wrp_intended_use(wrp_id, intended_use_ids):
             placeholders = ','.join(['%s'] * len(intended_use_ids))
 
             delete_query = "DELETE FROM wrp_intended_use " \
-                "WHERE wrp_id = %s " \
+                "WHERE wrp_service_id = %s " \
                 f"AND intended_use_id IN ({placeholders})"
 
-            params = [wrp_id] + intended_use_ids
+            params = [wrp_service_id] + intended_use_ids
 
             cursor.execute(delete_query, params)
 
@@ -2037,7 +2350,7 @@ def delete_wrp_intended_use(wrp_id, intended_use_ids):
             cursor.close()
             connection.close()
 
-def delete_wrp_provided_attestion(wrp_id, provided_attestation_ids):
+def delete_wrp_provided_attestion(wrp_service_id, provided_attestation_ids):
     if not provided_attestation_ids:
         return 0
 
@@ -2049,10 +2362,10 @@ def delete_wrp_provided_attestion(wrp_id, provided_attestation_ids):
             placeholders = ','.join(['%s'] * len(provided_attestation_ids))
 
             delete_query = "DELETE FROM wrp_provided_attestation " \
-                "WHERE wrp_id = %s " \
+                "WHERE wrp_service_id = %s " \
                 f"AND provided_attestation_id IN ({placeholders})"
 
-            params = [wrp_id] + provided_attestation_ids
+            params = [wrp_service_id] + provided_attestation_ids
 
             cursor.execute(delete_query, params)
 
@@ -2061,20 +2374,20 @@ def delete_wrp_provided_attestion(wrp_id, provided_attestation_ids):
             deleted_count = cursor.rowcount
 
             extra = {'code'}
-            logger.info(f"Wrp Intended Use associations removed successfully. Rows affected: {deleted_count}")
+            logger.info(f"Wrp Service Intended Use associations removed successfully. Rows affected: {deleted_count}")
 
             return deleted_count
 
     except pymysql.MySQLError as e:
         extra = {'code'}
-        logger.error(f"Error deleting Wrp Intended Use associations: {e}")
+        logger.error(f"Error deleting Wrp Service Intended Use associations: {e}")
 
     finally:
         if connection:
             cursor.close()
             connection.close()
             
-def delete_wrp_intermediary(wrp_id, intermediary_wrp_ids):
+def delete_wrp_intermediary(wrp_service_id, intermediary_wrp_ids):
     if not intermediary_wrp_ids:
         return 0
 
@@ -2086,10 +2399,10 @@ def delete_wrp_intermediary(wrp_id, intermediary_wrp_ids):
             placeholders = ','.join(['%s'] * len(intermediary_wrp_ids))
 
             delete_query = "DELETE FROM wrp_intermediary " \
-                "WHERE wrp_id = %s " \
+                "WHERE wrp_service_id = %s " \
                 f"AND intermediary_wrp_id IN ({placeholders})"
 
-            params = [wrp_id] + intermediary_wrp_ids
+            params = [wrp_service_id] + intermediary_wrp_ids
 
             cursor.execute(delete_query, params)
 
@@ -2098,7 +2411,7 @@ def delete_wrp_intermediary(wrp_id, intermediary_wrp_ids):
             deleted_count = cursor.rowcount
 
             extra = {'code'}
-            logger.info(f"Wrp intermediary Wrp associations removed successfully. Rows affected: {deleted_count}")
+            logger.info(f"Wrp Service intermediary Wrp associations removed successfully. Rows affected: {deleted_count}")
 
             return deleted_count
 
@@ -2111,6 +2424,69 @@ def delete_wrp_intermediary(wrp_id, intermediary_wrp_ids):
             cursor.close()
             connection.close()
 
+def insert_wrp_servedwrpservices(wrp_service_id, servedWRPServices, cursor=None):
+    insert_query = "INSERT INTO wrp_servedwrpservices (" \
+    "wrp_service_id, " \
+    "servedWRPServices) " \
+    "VALUES (%s, %s)"
+    params = (wrp_service_id, servedWRPServices,)
+
+    if cursor is not None:
+        cursor.execute(insert_query, params)
+        return cursor.lastrowid
+
+    try:
+        connection = conn()
+        if connection:
+            cursor = connection.cursor()
+
+            cursor.execute(insert_query, params)
+            
+            connection.commit()
+            
+            extra = {'code'} 
+            logger.info(f"Wallet Relying Party served WRP Services successfully added. New Wallet Relying Party served WRP Services  ID: {cursor.lastrowid}")
+            return cursor.lastrowid
+
+    except pymysql.MySQLError as e:
+        extra = {'code'} 
+        logger.error(f"Error inserting Wallet Relying Party served WRP Services : {e}")
+    finally:
+        if connection:
+            cursor.close()
+            connection.close()
+
+def insert_wrp_sub_entitlement(wrp_service_id, sub_entitlement, cursor=None):
+    insert_query = "INSERT INTO wrp_sub_entitlement (" \
+    "wrp_service_id, " \
+    "sub_entitlement) " \
+    "VALUES (%s, %s)"
+    params = (wrp_service_id, sub_entitlement,)
+
+    if cursor is not None:
+        cursor.execute(insert_query, params)
+        return cursor.lastrowid
+
+    try:
+        connection = conn()
+        if connection:
+            cursor = connection.cursor()
+
+            cursor.execute(insert_query, params)
+            
+            connection.commit()
+            
+            extra = {'code'} 
+            logger.info(f"Wallet Relying Party sub Entitlement successfully added. New Wallet Relying Party sub Entitlement  ID: {cursor.lastrowid}")
+            return cursor.lastrowid
+
+    except pymysql.MySQLError as e:
+        extra = {'code'} 
+        logger.error(f"Error inserting Wallet Relying Party sub Entitlement : {e}")
+    finally:
+        if connection:
+            cursor.close()
+            connection.close()
 ## -wrp-get
 def get_wrp(user_id):
     try:
@@ -2125,16 +2501,7 @@ def get_wrp(user_id):
                     wrp.trade_name,
                     wrp.is_psb,
                     wrp.registry_uri,
-                    wrp.is_intermediary,
                     wrp.supervisory_authority_id,
-
-                    su.uri,
-                    we.entitlement,
-
-                    wi.intermediary_wrp_id,
-
-                    mls.lang,
-                    mls.content,
 
                     sa.name,
                     sa.country,
@@ -2142,29 +2509,12 @@ def get_wrp(user_id):
                     sap.phone,
                     saf.formURI,
 
-                    iu.id,
-                    iu.intended_use_identifier,
-
-                    pa.id,
-                    pa.format,
-                    pa.meta
+                    wrps.id,
+                    wrps.service_trade_name,
+                    wrps.service_identifier,
+                    wrps.is_intermediary
 
                 FROM wallet_relying_party wrp
-
-                LEFT JOIN wrp_support_uri su
-                    ON su.wrp_id = wrp.id
-
-                LEFT JOIN wrp_entitlement we
-                    ON we.wrp_id = wrp.id
-
-                LEFT JOIN wrp_intermediary wi
-                    ON wi.wrp_id = wrp.id
-
-                LEFT JOIN wrp_srv_description wsd
-                    ON wsd.wrp_id = wrp.id
-
-                LEFT JOIN multilanguage_string mls
-                    ON mls.id = wsd.mls_id
 
                 LEFT JOIN supervisory_authority sa
                     ON sa.id = wrp.supervisory_authority_id
@@ -2177,18 +2527,9 @@ def get_wrp(user_id):
                 
                 LEFT JOIN supervisory_authority_formuri saf
                     ON saf.authority_id = sa.id
-
-                LEFT JOIN wrp_intended_use wrpiu
-                    ON wrpiu.wrp_id = wrp.id
-                    
-                LEFT JOIN intended_use iu
-                    ON iu.id = wrpiu.intended_use_id
-
-                LEFT JOIN wrp_provided_attestation wpa
-                    ON wpa.wrp_id = wrp.id
-                    
-                LEFT JOIN provided_attestation pa
-                    ON pa.id = wpa.provided_attestation_id
+                
+                LEFT JOIN wallet_relying_party_service wrps
+                    ON wrps.wallet_relying_party_id = wrp.id
 
                 WHERE wrp.user_id = %s;
                 """
@@ -2200,14 +2541,10 @@ def get_wrp(user_id):
 
             for (
                 wrp_id, provider_id, trade_name,
-                is_psb, registry_uri, is_intermediary, sa_id,
-                support_uri, entitlement,
-                intermediary_id,
-                lang, content,
+                is_psb, registry_uri, sa_id,
                 sa_name, sa_country,
                 sa_email, sa_phone, sa_form,
-                iu_id, iu_intended_use_identifier,
-                pa_id, pa_format, pa_meta
+                wrps_id, wrps_service_trade_name, wrps_service_identifier, wrps_is_intermediary
             ) in rows:
 
                 if wrp_id not in result:
@@ -2217,39 +2554,12 @@ def get_wrp(user_id):
                         "trade_name": trade_name,
                         "isPSB": bool(is_psb),
                         "registryURI": registry_uri,
-                        "isIntermediary": bool(is_intermediary),
-
-                        "supportURI": [],
-                        "entitlements": [],
-                        "srvDescription": [],
-                        "usesIntermediary": [],
 
                         "SupervisoryAuthority": None,
-
-                        "intendedUses": [],
-
-                        "providedAttestation": [] 
+                        "wallet_relying_party_service": []
                     }
 
                 wrp = result[wrp_id]
-
-                # supportURI
-                if support_uri and support_uri not in wrp["supportURI"]:
-                    wrp["supportURI"].append(support_uri)
-
-                # entitlements
-                if entitlement and entitlement not in wrp["entitlements"]:
-                    wrp["entitlements"].append(entitlement)
-
-                # intermediary
-                if intermediary_id and intermediary_id not in wrp["usesIntermediary"]:
-                    wrp["usesIntermediary"].append(intermediary_id)
-
-                # srvDescription
-                if lang and content:
-                    obj = {"lang": lang, "content": content}
-                    if obj not in wrp["srvDescription"]:
-                        wrp["srvDescription"].append(obj)
 
                 # Supervisory Authority
                 if sa_name:
@@ -2272,28 +2582,18 @@ def get_wrp(user_id):
 
                     if sa_form and sa_form not in sa["formURI"]:
                         sa["formURI"].append(sa_form)
-                
-                # Intended Uses
-                if iu_id:
-                    obj = {
-                        "id": iu_id,
-                        "identifier": iu_intended_use_identifier
+
+                # Wallet Relying Party Services
+                if wrps_id:
+                    service = {
+                        "wrp_service_id": wrps_id,
+                        "serviceTradeName": wrps_service_trade_name,
+                        "serviceIdentifier": wrps_service_identifier,
+                        "isIntermediary": bool(wrps_is_intermediary)
                     }
 
-                    if obj not in wrp["intendedUses"]:
-                        wrp["intendedUses"].append(obj)
-
-                # Provided Attestation
-                if pa_id:
-                    obj = {
-                        "id": pa_id,
-                        "format": pa_format,
-                        "meta": pa_meta
-                    }
-
-                    if obj not in wrp["providedAttestation"]:
-                        wrp["providedAttestation"].append(obj)
-
+                    if service not in wrp["wallet_relying_party_service"]:
+                        wrp["wallet_relying_party_service"].append(service)
 
             return list(result.values())
 
@@ -2334,6 +2634,373 @@ def check_wrp(id):
         if connection:
             cursor.close()
             connection.close()
+
+def get_wrp_service(user_id):
+    try:
+        connection = conn()
+        if connection:
+            cursor = connection.cursor()
+
+            query = """
+                SELECT
+                    wrps.id,
+                    wrps.service_trade_name,
+                    wrps.service_identifier,
+                    wrps.is_intermediary,
+
+                    wrp.id,
+                    wrp.provider_id,
+                    wrp.trade_name,
+
+                    su.uri,
+                    we.entitlement,
+
+                    wi.intermediary_wrp_id,
+
+                    mls.lang,
+                    mls.content,
+
+                    iu.id,
+                    iu.intended_use_identifier,
+
+                    pa.id,
+                    pa.format,
+                    pa.meta,
+
+                    wse.sub_entitlement,
+                    wssv.servedWRPServices
+
+                FROM wallet_relying_party_service wrps
+
+                LEFT JOIN wallet_relying_party wrp
+                    ON wrp.id = wrps.wallet_relying_party_id
+    
+                LEFT JOIN wrp_support_uri su
+                    ON su.wrp_service_id = wrps.id
+
+                LEFT JOIN wrp_entitlement we
+                    ON we.wrp_service_id = wrps.id
+
+                LEFT JOIN wrp_intermediary wi
+                    ON wi.wrp_service_id = wrps.id
+
+                LEFT JOIN wrp_srv_description wsd
+                    ON wsd.wrp_service_id = wrps.id
+
+                LEFT JOIN multilanguage_string mls
+                    ON mls.id = wsd.mls_id
+
+                LEFT JOIN wrp_intended_use wrpiu
+                    ON wrpiu.wrp_service_id = wrps.id
+                    
+                LEFT JOIN intended_use iu
+                    ON iu.id = wrpiu.intended_use_id
+
+                LEFT JOIN wrp_provided_attestation wpa
+                    ON wpa.wrp_service_id = wrps.id
+                    
+                LEFT JOIN provided_attestation pa
+                    ON pa.id = wpa.provided_attestation_id
+
+                LEFT JOIN wrp_sub_entitlement wse
+                    ON wse.wrp_service_id = wrps.id
+
+                LEFT JOIN wrp_servedwrpservices wssv
+                    ON wssv.wrp_service_id = wrps.id
+
+                WHERE wrp.user_id = %s;
+                """
+            
+            cursor.execute(query, (user_id,))
+            rows = cursor.fetchall()
+
+            result = {}
+
+            for (
+                wrps_id, wrps_service_trade_name, wrps_service_identifier, wrps_isIntermediary,
+                wrp_id, wrp_provider_id, wrp_trade_name,
+                support_uri, entitlement,
+                intermediary_id,
+                lang, content,
+                iu_id, iu_intended_use_identifier,
+                pa_id, pa_format, pa_meta,
+                sub_entitlement, served_wrp_service_id
+            ) in rows:
+
+                if wrps_id not in result:
+                    result[wrps_id] = {
+                        "wrp_service_id": wrps_id,
+                        "wrp_service_trade_name": wrps_service_trade_name,
+                        "wrp_service_identifier": wrps_service_identifier,
+                        "wrp_service_isIntermediary": bool(wrps_isIntermediary),
+                        "wrp_id": wrp_id,
+                        "wrp_provider_id": wrp_provider_id,
+                        "wrp_trade_name": wrp_trade_name,
+
+                        "supportURI": [],
+                        "entitlements": [],
+                        "srvDescription": [],
+                        "usesIntermediary": [],
+
+                        "intendedUses": [],
+
+                        "provides_attestations": [],
+
+                        "subEntitlements": [],
+                        "servedWRPServices": []
+                    }
+
+                wrp = result[wrps_id]
+
+                # supportURI
+                if support_uri and support_uri not in wrp["supportURI"]:
+                    wrp["supportURI"].append(support_uri)
+
+                # entitlements
+                if entitlement and entitlement not in wrp["entitlements"]:
+                    wrp["entitlements"].append(entitlement)
+
+                # intermediary
+                if intermediary_id and intermediary_id not in wrp["usesIntermediary"]:
+                    wrp["usesIntermediary"].append(intermediary_id)
+
+                # srvDescription
+                if lang and content:
+                    obj = {"lang": lang, "content": content}
+                    if obj not in wrp["srvDescription"]:
+                        wrp["srvDescription"].append(obj)
+
+                # Intended Uses
+                if iu_id:
+                    obj = {
+                        "id": iu_id,
+                        "identifier": iu_intended_use_identifier
+                    }
+
+                    if obj not in wrp["intendedUses"]:
+                        wrp["intendedUses"].append(obj)
+
+                # Provided Attestation
+                if pa_id:
+                    obj = {
+                        "id": pa_id,
+                        "format": pa_format,
+                        "meta": pa_meta
+                    }
+
+                    if obj not in wrp["provides_attestations"]:
+                        wrp["provides_attestations"].append(obj)
+
+                # sub entitlements
+                if sub_entitlement and sub_entitlement not in wrp["subEntitlements"]:
+                    wrp["subEntitlements"].append(sub_entitlement)
+
+                # served WRP Services
+                if served_wrp_service_id and served_wrp_service_id not in wrp["servedWRPServices"]:
+                    wrp["servedWRPServices"].append(served_wrp_service_id)
+
+
+            return list(result.values())
+
+    except pymysql.MySQLError as e:
+        logger.error(f"Error: {e}")
+        return []
+    finally:
+        if connection:
+            cursor.close()
+            connection.close()
+
+def get_wrp_service_id(wrp_service_id):
+    # get_wrps_intended_use returns [] when the Intended Use has no service: nothing to query
+    if not wrp_service_id:
+        return []
+
+    try:
+        connection = conn()
+        if connection:
+            cursor = connection.cursor()
+
+            query = """
+                SELECT
+                    wrps.id,
+                    wrps.service_trade_name,
+                    wrps.service_identifier,
+                    wrps.is_intermediary,
+
+                    wrp.id,
+                    wrp.provider_id,
+                    wrp.trade_name,
+
+                    su.uri,
+                    we.entitlement,
+
+                    wi.intermediary_wrp_id,
+
+                    mls.lang,
+                    mls.content,
+
+                    iu.id,
+                    iu.intended_use_identifier,
+
+                    pa.id,
+                    pa.format,
+                    pa.meta
+
+                FROM wallet_relying_party_service wrps
+
+                LEFT JOIN wallet_relying_party wrp
+                    ON wrp.id = wrps.wallet_relying_party_id
+    
+                LEFT JOIN wrp_support_uri su
+                    ON su.wrp_service_id = wrps.id
+
+                LEFT JOIN wrp_entitlement we
+                    ON we.wrp_service_id = wrps.id
+
+                LEFT JOIN wrp_intermediary wi
+                    ON wi.wrp_service_id = wrps.id
+
+                LEFT JOIN wrp_srv_description wsd
+                    ON wsd.wrp_service_id = wrps.id
+
+                LEFT JOIN multilanguage_string mls
+                    ON mls.id = wsd.mls_id
+
+                LEFT JOIN wrp_intended_use wrpiu
+                    ON wrpiu.wrp_service_id = wrps.id
+                    
+                LEFT JOIN intended_use iu
+                    ON iu.id = wrpiu.intended_use_id
+
+                LEFT JOIN wrp_provided_attestation wpa
+                    ON wpa.wrp_service_id = wrps.id
+                    
+                LEFT JOIN provided_attestation pa
+                    ON pa.id = wpa.provided_attestation_id
+
+                WHERE wrps.id = %s;
+                """
+            
+            cursor.execute(query, (wrp_service_id,))
+            rows = cursor.fetchall()
+
+            result = {}
+
+            for (
+                wrps_id, wrps_service_trade_name, wrps_service_identifier, wrps_isIntermediary,
+                wrp_id, wrp_provider_id, wrp_trade_name,
+                support_uri, entitlement,
+                intermediary_id,
+                lang, content,
+                iu_id, iu_intended_use_identifier,
+                pa_id, pa_format, pa_meta
+            ) in rows:
+
+                if wrps_id not in result:
+                    result[wrps_id] = {
+                        "wrp_service_id": wrps_id,
+                        "wrp_service_trade_name": wrps_service_trade_name,
+                        "wrp_service_identifier": wrps_service_identifier,
+                        "wrp_service_isIntermediary": bool(wrps_isIntermediary),
+                        "wrp_id": wrp_id,
+                        "wrp_provider_id": wrp_provider_id,
+                        "wrp_trade_name": wrp_trade_name,
+
+                        "supportURI": [],
+                        "entitlements": [],
+                        "srvDescription": [],
+                        "usesIntermediary": [],
+
+                        "intendedUses": [],
+
+                        "provides_attestations": [] 
+                    }
+
+                wrp = result[wrps_id]
+
+                # supportURI
+                if support_uri and support_uri not in wrp["supportURI"]:
+                    wrp["supportURI"].append(support_uri)
+
+                # entitlements
+                if entitlement and entitlement not in wrp["entitlements"]:
+                    wrp["entitlements"].append(entitlement)
+
+                # intermediary
+                if intermediary_id and intermediary_id not in wrp["usesIntermediary"]:
+                    wrp["usesIntermediary"].append(intermediary_id)
+
+                # srvDescription
+                if lang and content:
+                    obj = {"lang": lang, "content": content}
+                    if obj not in wrp["srvDescription"]:
+                        wrp["srvDescription"].append(obj)
+
+                # Intended Uses
+                if iu_id:
+                    obj = {
+                        "id": iu_id,
+                        "identifier": iu_intended_use_identifier
+                    }
+
+                    if obj not in wrp["intendedUses"]:
+                        wrp["intendedUses"].append(obj)
+
+                # Provided Attestation (signed into the WRPRC: a legacy row is never signed, #51)
+                if pa_id is not None:
+                    meta, legacy = deserialize_stored_json(pa_meta, dict)
+                    if legacy:
+                        raise InvalidDataError(
+                            f"Provided attestation {pa_id}: meta is stored in a legacy format ({pa_meta!r}); "
+                            f"it must be a JSON object. Update the provided attestation before issuing a certificate."
+                        )
+                    obj = {
+                        "format": pa_format, 
+                        "meta": meta
+                    }
+                    if obj not in wrp["provides_attestations"]:
+                        wrp["provides_attestations"].append(obj)
+
+
+            return list(result.values())
+
+    except pymysql.MySQLError as e:
+        logger.error(f"Error: {e}")
+        return []
+    finally:
+        if connection:
+            cursor.close()
+            connection.close()
+
+def check_wrp_service(id):
+    try:
+        connection = conn()
+        if connection:
+            cursor = connection.cursor()
+
+            query = """
+                SELECT 
+                    wrps.user_id
+
+                FROM wallet_relying_party_service wrps
+
+                WHERE wrps.id = %s;
+                """
+            
+            cursor.execute(query, (id,))
+            row = cursor.fetchone()
+            if row:
+                return row
+            else:
+                return []
+
+    except pymysql.MySQLError as e:
+        logger.error(f"Error: {e}")
+        return []
+    finally:
+        if connection:
+            cursor.close()
+            connection.close()
             
 def get_wrp_intermediary(intermediary_wrp_id):
     try:
@@ -2343,7 +3010,7 @@ def get_wrp_intermediary(intermediary_wrp_id):
 
             query = """
                 SELECT 
-                    wrpi.wrp_id
+                    wrpi.wrp_service_id
 
                 FROM wrp_intermediary wrpi
 
@@ -2364,7 +3031,7 @@ def get_wrp_intermediary(intermediary_wrp_id):
         if connection:
             cursor.close()
             connection.close()
-  
+ 
 def get_wrp_id(wrp_id):
     try:
         connection = conn()
@@ -2378,16 +3045,7 @@ def get_wrp_id(wrp_id):
                     wrp.trade_name,
                     wrp.is_psb,
                     wrp.registry_uri,
-                    wrp.is_intermediary,
                     wrp.supervisory_authority_id,
-
-                    su.uri,
-                    we.entitlement,
-
-                    wi.intermediary_wrp_id,
-
-                    mls.lang,
-                    mls.content,
 
                     sa.name,
                     sa.country,
@@ -2397,21 +3055,6 @@ def get_wrp_id(wrp_id):
 
                 FROM wallet_relying_party wrp
 
-                LEFT JOIN wrp_support_uri su
-                    ON su.wrp_id = wrp.id
-
-                LEFT JOIN wrp_entitlement we
-                    ON we.wrp_id = wrp.id
-
-                LEFT JOIN wrp_intermediary wi
-                    ON wi.wrp_id = wrp.id
-
-                LEFT JOIN wrp_srv_description wsd
-                    ON wsd.wrp_id = wrp.id
-
-                LEFT JOIN multilanguage_string mls
-                    ON mls.id = wsd.mls_id
-
                 LEFT JOIN supervisory_authority sa
                     ON sa.id = wrp.supervisory_authority_id
 
@@ -2420,7 +3063,7 @@ def get_wrp_id(wrp_id):
 
                 LEFT JOIN supervisory_authority_phone sap
                     ON sap.authority_id = sa.id
-
+                
                 LEFT JOIN supervisory_authority_formuri saf
                     ON saf.authority_id = sa.id
 
@@ -2434,49 +3077,23 @@ def get_wrp_id(wrp_id):
 
             for (
                 wrp_id, provider_id, trade_name,
-                is_psb, registry_uri, is_intermediary, sa_id,
-                support_uri, entitlement,
-                intermediary_id,
-                lang, content,
+                is_psb, registry_uri, sa_id,
                 sa_name, sa_country,
                 sa_email, sa_phone, sa_form
             ) in rows:
 
                 if wrp_id not in result:
                     result[wrp_id] = {
+                        "wrp_id": wrp_id,
+                        "provider_id": provider_id,
                         "trade_name": trade_name,
                         "isPSB": bool(is_psb),
                         "registryURI": registry_uri,
-                        "isIntermediary": bool(is_intermediary),
-                        "provider_id": provider_id,
-
-                        "supportURI": [],
-                        "entitlements": [],
-                        "srvDescription": [],
-                        "usesIntermediary": [],
 
                         "SupervisoryAuthority": None
                     }
 
                 wrp = result[wrp_id]
-
-                # supportURI
-                if support_uri and support_uri not in wrp["supportURI"]:
-                    wrp["supportURI"].append(support_uri)
-
-                # entitlements
-                if entitlement and entitlement not in wrp["entitlements"]:
-                    wrp["entitlements"].append(entitlement)
-
-                # intermediary
-                if intermediary_id and intermediary_id not in wrp["usesIntermediary"]:
-                    wrp["usesIntermediary"].append(intermediary_id)
-
-                # srvDescription
-                if lang and content:
-                    obj = {"lang": lang, "content": content}
-                    if obj not in wrp["srvDescription"]:
-                        wrp["srvDescription"].append(obj)
 
                 # Supervisory Authority
                 if sa_name:
@@ -2510,7 +3127,36 @@ def get_wrp_id(wrp_id):
             cursor.close()
             connection.close()
 
-  
+def get_wrps_intended_use(intended_use_id):
+    try:
+        connection = conn()
+        if connection:
+            cursor = connection.cursor()
+
+            query = """
+                    SELECT 
+                        wrpi.wrp_service_id
+
+                    FROM wrp_intended_use wrpi
+
+                    WHERE wrpi.intended_use_id = %s;
+                    """
+
+            cursor.execute(query, (intended_use_id,))
+            row = cursor.fetchall()
+            if row:
+                return row
+            else:
+                return []
+
+    except pymysql.MySQLError as e:
+        logger.error(f"Error: {e}")
+        return []
+    finally:
+        if connection:
+            cursor.close()
+            connection.close()
+
 def get_wrp_intended_id(intended_use_id):
     try:
         connection = conn()
@@ -2524,7 +3170,7 @@ def get_wrp_intended_id(intended_use_id):
                     wrp.trade_name,
                     wrp.is_psb,
                     wrp.registry_uri,
-                    wrp.is_intermediary,
+                    wrps.is_intermediary,
                     wrp.supervisory_authority_id,
 
                     su.uri,
@@ -2547,20 +3193,23 @@ def get_wrp_intended_id(intended_use_id):
 
                 FROM wallet_relying_party wrp
 
+                JOIN wallet_relying_party_service wrps
+                    ON wrps.wallet_relying_party_id = wrp.id
+
                 LEFT JOIN wrp_intended_use wiu
-                    ON wiu.wrp_id = wrp.id
+                    ON wiu.wrp_service_id = wrps.id
 
                 LEFT JOIN wrp_support_uri su
-                    ON su.wrp_id = wrp.id
+                    ON su.wrp_service_id = wrps.id
 
                 LEFT JOIN wrp_entitlement we
-                    ON we.wrp_id = wrp.id
+                    ON we.wrp_service_id = wrps.id
 
                 LEFT JOIN wrp_intermediary wi
-                    ON wi.wrp_id = wrp.id
+                    ON wi.wrp_service_id = wrps.id
 
                 LEFT JOIN wrp_srv_description wsd
-                    ON wsd.wrp_id = wrp.id
+                    ON wsd.wrp_service_id = wrps.id
 
                 LEFT JOIN multilanguage_string mls
                     ON mls.id = wsd.mls_id
@@ -2578,7 +3227,7 @@ def get_wrp_intended_id(intended_use_id):
                     ON saf.authority_id = sa.id
                     
                 LEFT JOIN wrp_provided_attestation wpa
-                    ON wrp.id = wpa.wrp_id
+                    ON wpa.wrp_service_id = wrps.id
                     
                 LEFT JOIN provided_attestation pa
                     ON wpa.provided_attestation_id = pa.id
@@ -2680,19 +3329,24 @@ def get_wrp_intended_id(intended_use_id):
             connection.close()
 
 ### -provided attestation-insert
-def insert_provided_attestation(format, meta, user_id):
+def insert_provided_attestation(format, meta, user_id, cursor=None):
+    insert_query = "INSERT INTO provided_attestation (" \
+    "format, " \
+    "meta, " \
+    "user_id) " \
+    "VALUES (%s, %s, %s)"
+    params = (format, meta, user_id)
+
+    if cursor is not None:
+        cursor.execute(insert_query, params)
+        return cursor.lastrowid
+
     try:
         connection = conn()
         if connection:
             cursor = connection.cursor()
-
-            insert_query = "INSERT INTO provided_attestation (" \
-            "format, " \
-            "meta, " \
-            "user_id) " \
-            "VALUES (%s, %s, %s)"
             
-            cursor.execute(insert_query, (format, meta, user_id))
+            cursor.execute(insert_query, params)
             
             connection.commit()
             
@@ -2730,11 +3384,16 @@ def get_provided_attestation(user_id):
             result = []
 
             for pa_id, format_, meta in rows:
-                result.append({
+                meta_value, legacy = deserialize_stored_json(meta, dict)
+                attestation = {
                     "provided_attestation_id": pa_id,
                     "format": format_,
-                    "meta": deserialize_json(meta)
-                })
+                    "meta": meta_value
+                }
+                if legacy:
+                    logger.warning(f"Provided attestation {pa_id}: meta stored in a legacy format")
+                    attestation["legacy"] = True
+                result.append(attestation)
 
             return result
 
@@ -2775,19 +3434,24 @@ def check_provided_attestation(id):
             connection.close()
 
 ## -multilanguage string-insert
-def insert_multilanguage_string(lang, content, user_id):
+def insert_multilanguage_string(lang, content, user_id, cursor=None):
+    insert_query = "INSERT INTO multilanguage_string (" \
+    "lang, " \
+    "content, " \
+    "user_id) " \
+    "VALUES (%s, %s, %s)"
+    params = (lang, content, user_id,)
+
+    if cursor is not None:
+        cursor.execute(insert_query, params)
+        return cursor.lastrowid
+
     try:
         connection = conn()
         if connection:
             cursor = connection.cursor()
-
-            insert_query = "INSERT INTO multilanguage_string (" \
-            "lang, " \
-            "content, " \
-            "user_id) " \
-            "VALUES (%s, %s, %s)"
             
-            cursor.execute(insert_query, (lang, content, user_id,))
+            cursor.execute(insert_query, params)
             
             connection.commit()
             
@@ -2804,20 +3468,25 @@ def insert_multilanguage_string(lang, content, user_id):
             connection.close()
 
 ## -intended use-insert
-def insert_intended_use(intended_use_identifier, created_at, revoked_at, user_id):
+def insert_intended_use(intended_use_identifier, created_at, revoked_at, user_id, cursor=None):
+    insert_query = "INSERT INTO intended_use (" \
+    "intended_use_identifier, " \
+    "created_at, " \
+    "revoked_at, " \
+    "user_id) " \
+    "VALUES (%s, %s, %s, %s)"
+    params = (intended_use_identifier, created_at, revoked_at, user_id,)
+
+    if cursor is not None:
+        cursor.execute(insert_query, params)
+        return cursor.lastrowid
+
     try:
         connection = conn()
         if connection:
             cursor = connection.cursor()
-
-            insert_query = "INSERT INTO intended_use (" \
-            "intended_use_identifier, " \
-            "created_at, " \
-            "revoked_at, " \
-            "user_id) " \
-            "VALUES (%s, %s, %s, %s)"
             
-            cursor.execute(insert_query, (intended_use_identifier, created_at, revoked_at, user_id,))
+            cursor.execute(insert_query, params)
             
             connection.commit()
             
@@ -2833,18 +3502,23 @@ def insert_intended_use(intended_use_identifier, created_at, revoked_at, user_id
             cursor.close()
             connection.close()
             
-def insert_intended_use_purpose(intended_use_id, mls_id):
+def insert_intended_use_purpose(intended_use_id, mls_id, cursor=None):
+    insert_query = "INSERT INTO intended_use_purpose (" \
+    "intended_use_id, " \
+    "mls_id) " \
+    "VALUES (%s, %s)"
+    params = (intended_use_id, mls_id,)
+
+    if cursor is not None:
+        cursor.execute(insert_query, params)
+        return cursor.lastrowid
+
     try:
         connection = conn()
         if connection:
             cursor = connection.cursor()
-
-            insert_query = "INSERT INTO intended_use_purpose (" \
-            "intended_use_id, " \
-            "mls_id) " \
-            "VALUES (%s, %s)"
             
-            cursor.execute(insert_query, (intended_use_id, mls_id,))
+            cursor.execute(insert_query, params)
             
             connection.commit()
             
@@ -2860,18 +3534,23 @@ def insert_intended_use_purpose(intended_use_id, mls_id):
             cursor.close()
             connection.close()
             
-def insert_intended_use_policy(intended_use_id, policy_id):
+def insert_intended_use_policy(intended_use_id, policy_id, cursor=None):
+    insert_query = "INSERT INTO intended_use_policy (" \
+    "intended_use_id, " \
+    "policy_id) " \
+    "VALUES (%s, %s)"
+    params = (intended_use_id, policy_id,)
+
+    if cursor is not None:
+        cursor.execute(insert_query, params)
+        return cursor.lastrowid
+
     try:
         connection = conn()
         if connection:
             cursor = connection.cursor()
-
-            insert_query = "INSERT INTO intended_use_policy (" \
-            "intended_use_id, " \
-            "policy_id) " \
-            "VALUES (%s, %s)"
             
-            cursor.execute(insert_query, (intended_use_id, policy_id,))
+            cursor.execute(insert_query, params)
             
             connection.commit()
             
@@ -2887,18 +3566,23 @@ def insert_intended_use_policy(intended_use_id, policy_id):
             cursor.close()
             connection.close()
             
-def insert_intended_use_credential(intended_use_id, credential_id):
+def insert_intended_use_credential(intended_use_id, credential_id, cursor=None):
+    insert_query = "INSERT INTO intended_use_credential (" \
+    "intended_use_id, " \
+    "credential_id) " \
+    "VALUES (%s, %s)"
+    params = (intended_use_id, credential_id,)
+
+    if cursor is not None:
+        cursor.execute(insert_query, params)
+        return cursor.lastrowid
+
     try:
         connection = conn()
         if connection:
             cursor = connection.cursor()
-
-            insert_query = "INSERT INTO intended_use_credential (" \
-            "intended_use_id, " \
-            "credential_id) " \
-            "VALUES (%s, %s)"
             
-            cursor.execute(insert_query, (intended_use_id, credential_id,))
+            cursor.execute(insert_query, params)
             
             connection.commit()
             
@@ -3015,7 +3699,7 @@ def get_intended_use(user_id):
 
                     cl.path,
                     
-                    wrpiu.wrp_id
+                    wrpiu.wrp_service_id
 
                 FROM intended_use iu
 
@@ -3057,7 +3741,7 @@ def get_intended_use(user_id):
                 pol_id, policy_uri, policy_type,
                 cred_id, cred_format, cred_meta,
                 claim_path,
-                wrpiu_wrp_id
+                wrpiu_wrp_service_id
             ) in rows:
 
                 # Intended Use base
@@ -3072,7 +3756,7 @@ def get_intended_use(user_id):
                         "credentials": {},
                         "_purpose_seen": set(),
                         "_policy_seen": set(),
-                        "wrp_id": wrpiu_wrp_id
+                        "wrp_service_id": wrpiu_wrp_service_id
                     }
 
                 iu = result[iu_id]
@@ -3245,7 +3929,7 @@ def check_wrp_intendedUse(iu_id):
 
             query = """
                 SELECT 
-                    wiu.wrp_id
+                    wiu.wrp_service_id
 
                 FROM wrp_intended_use wiu
 
@@ -3267,7 +3951,81 @@ def check_wrp_intendedUse(iu_id):
             cursor.close()
             connection.close()
 
-def get_wrp_intendedUse(wrp_id):
+def check_wrp_wrpService(wrpService):
+    """Returns (wallet_relying_party_id,) if the service is attached to a Wallet Relying Party, [] otherwise.
+
+    A detached service (wallet_relying_party_id IS NULL, see delete_wrp_wrp_service) returns [] so it can be re-attached.
+    """
+    try:
+        connection = conn()
+        if connection:
+            cursor = connection.cursor()
+
+            query = """
+                SELECT
+                    wrps.wallet_relying_party_id
+
+                FROM wallet_relying_party_service wrps
+
+                WHERE wrps.id = %s;
+            """
+
+            cursor.execute(query, (wrpService,))
+            row = cursor.fetchone()
+            if row and row[0] is not None:
+                return row
+            else:
+                return []
+
+    except pymysql.MySQLError as e:
+        logger.error(f"Error: {e}")
+        return []
+    finally:
+        if connection:
+            cursor.close()
+            connection.close()
+
+def update_wrp_wrpService(wrp_id, wrp_service_id, cursor=None):
+    update_query = "UPDATE wallet_relying_party_service " \
+        "SET wallet_relying_party_id = %s " \
+        "WHERE id = %s"
+    params = (wrp_id, wrp_service_id,)
+
+    if cursor is not None:
+        cursor.execute(update_query, params)
+        return cursor.rowcount
+
+    try:
+        connection = conn()
+        if connection:
+            cursor = connection.cursor()
+
+            cursor.execute(update_query, params)
+
+            connection.commit()
+
+            extra = {'code'}
+            logger.info(f"Wallet Relying Party Service {wrp_service_id} associated with Wallet Relying Party {wrp_id}")
+            return cursor.rowcount
+
+    except pymysql.MySQLError as e:
+        extra = {'code'}
+        logger.error(f"Error associating Wallet Relying Party Service with Wallet Relying Party : {e}")
+    finally:
+        if connection:
+            cursor.close()
+            connection.close()
+
+def update_wrp_wrpServices_atomic(wrp_id, wrp_service_ids):
+    """Associates several services with a Wallet Relying Party in a single transaction."""
+    with transaction() as cursor:
+        for wrp_service_id in wrp_service_ids:
+            update_wrp_wrpService(wrp_id, wrp_service_id, cursor=cursor)
+
+    logger.info(f"Wallet Relying Party Services {wrp_service_ids} associated with Wallet Relying Party {wrp_id}")
+    return len(wrp_service_ids)
+
+def get_wrp_wrpService(wrp_id):
     try:
         connection = conn()
         if connection:
@@ -3275,11 +4033,11 @@ def get_wrp_intendedUse(wrp_id):
 
             query = """
                 SELECT 
-                    wiu.intended_use_id
+                    wrps.id
 
-                FROM wrp_intended_use wiu
+                FROM wallet_relying_party_service wrps
 
-                WHERE wiu.wrp_id = %s;
+                WHERE wrps.wallet_relying_party_id = %s;
             """
             
             cursor.execute(query, (wrp_id,))
@@ -3297,7 +4055,59 @@ def get_wrp_intendedUse(wrp_id):
             cursor.close()
             connection.close()
 
-def check_wrp_intermediary(intermediary_wrp_id):
+def delete_wrp_wrp_service(wrp_id, wrp_service_ids):
+    if not wrp_service_ids:
+        return 0
+
+    connection = None
+    cursor = None
+
+    try:
+        connection = conn()
+
+        if connection:
+            cursor = connection.cursor()
+
+            # Create the required placeholders for the IN clause
+            placeholders = ", ".join(["%s"] * len(wrp_service_ids))
+
+            update_query = f"""
+                UPDATE wallet_relying_party_service
+                SET wallet_relying_party_id = NULL
+                WHERE id IN ({placeholders})
+                  AND wallet_relying_party_id = %s
+            """
+
+            params = tuple(wrp_service_ids) + (wrp_id,)
+
+            cursor.execute(update_query, params)
+            connection.commit()
+
+            update_count = cursor.rowcount
+
+            logger.info(
+                f"WRP Service associations removed successfully. "
+                f"Rows affected: {update_count}"
+            )
+
+            return update_count
+
+    except pymysql.MySQLError as e:
+        if connection:
+            connection.rollback()
+
+        logger.error(f"Error: {e}")
+
+        return 0
+
+    finally:
+        if cursor:
+            cursor.close()
+
+        if connection:
+            connection.close()
+
+def get_wrp_intendedUse(wrp_service_id):
     try:
         connection = conn()
         if connection:
@@ -3305,14 +4115,75 @@ def check_wrp_intermediary(intermediary_wrp_id):
 
             query = """
                 SELECT 
+                    wiu.intended_use_id
+
+                FROM wrp_intended_use wiu
+
+                WHERE wiu.wrp_service_id = %s;
+            """
+            
+            cursor.execute(query, (wrp_service_id,))
+            row = cursor.fetchall()
+            if row:
+                return row
+            else:
+                return []
+
+    except pymysql.MySQLError as e:
+        logger.error(f"Error: {e}")
+        return []
+    finally:
+        if connection:
+            cursor.close()
+            connection.close()
+
+def check_wrp_intermediary(intermediary_wrp_service_id):
+    """Returns True if the Wallet Relying Party Service is flagged as intermediary, False if not, None if it does not exist."""
+    try:
+        connection = conn()
+        if connection:
+            cursor = connection.cursor()
+
+            query = """
+                SELECT
+                    wrps.is_intermediary
+
+                FROM wallet_relying_party_service wrps
+
+                WHERE wrps.id = %s;
+            """
+
+            cursor.execute(query, (intermediary_wrp_service_id,))
+            row = cursor.fetchone()
+            if row:
+                return bool(row[0])
+            return None
+
+    except pymysql.MySQLError as e:
+        logger.error(f"Error: {e}")
+        return None
+    finally:
+        if connection:
+            cursor.close()
+            connection.close()
+
+def check_wrp_intermediary_with_wpr(wrp_service_id, intermediary_wrp_service_id):
+    """Returns the row if the service already uses this intermediary, [] otherwise."""
+    try:
+        connection = conn()
+        if connection:
+            cursor = connection.cursor()
+
+            query = """
+                SELECT
                     wrpi.intermediary_wrp_id
 
                 FROM wrp_intermediary wrpi
 
-                WHERE wrpi.intermediary_wrp_id = %s;
+                WHERE wrpi.intermediary_wrp_id = %s AND wrpi.wrp_service_id = %s;
             """
-            
-            cursor.execute(query, (intermediary_wrp_id,))
+
+            cursor.execute(query, (intermediary_wrp_service_id, wrp_service_id))
             row = cursor.fetchone()
             if row:
                 return row
@@ -3351,6 +4222,7 @@ def get_intended_use_id(intended_use_id):
                     c.format,
                     c.meta,
 
+                    cl.id,
                     cl.path
 
                 FROM intended_use iu
@@ -3389,7 +4261,7 @@ def get_intended_use_id(intended_use_id):
                 lang, content,
                 pol_id, policy_uri, policy_type,
                 cred_id, cred_format, cred_meta,
-                claim_path
+                claim_id, claim_path
             ) in rows:
 
                 # Intended Use base
@@ -3429,12 +4301,18 @@ def get_intended_use_id(intended_use_id):
                         })
                         iu["_policy_seen"].add(key)
 
-                # CREDENTIALS
+                # CREDENTIALS (signed into the WRPRC: a legacy row is never signed, #51)
                 if cred_id:
                     if cred_id not in iu["credentials"]:
+                        meta, legacy = deserialize_stored_json(cred_meta, dict)
+                        if legacy:
+                            raise InvalidDataError(
+                                f"Credential {cred_id}: meta is stored in a legacy format ({cred_meta!r}); "
+                                f"it must be a JSON object. Update the credential before issuing a certificate."
+                            )
                         iu["credentials"][cred_id] = {
                             "format": cred_format,
-                            "meta": deserialize_json(cred_meta),
+                            "meta": meta,
                             "claim": [],
                             "_claims_seen": set()
                         }
@@ -3442,9 +4320,16 @@ def get_intended_use_id(intended_use_id):
                     cred = iu["credentials"][cred_id]
 
                     # CLAIMS
-                    if claim_path and claim_path not in cred["_claims_seen"]:
+                    if claim_id is not None and claim_path not in cred["_claims_seen"]:
+                        path, legacy = deserialize_stored_json(claim_path, list)
+                        if legacy:
+                            raise InvalidDataError(
+                                f"Credential {cred_id}, claim {claim_id}: path is stored in a legacy format "
+                                f"({claim_path!r}); it must be a non-empty JSON array. "
+                                f"Update the credential before issuing a certificate."
+                            )
                         cred["claim"].append({
-                            "path": deserialize_json(claim_path)
+                            "path": path
                         })
                         cred["_claims_seen"].add(claim_path)
 
@@ -3478,19 +4363,24 @@ def get_intended_use_id(intended_use_id):
             connection.close()
 
 ## -credential-insert
-def insert_credential(format, meta, user_id):
+def insert_credential(format, meta, user_id, cursor=None):
+    insert_query = "INSERT INTO credential (" \
+    "format, " \
+    "meta, " \
+    "user_id) " \
+    "VALUES (%s, %s, %s)"
+    params = (format, meta, user_id,)
+
+    if cursor is not None:
+        cursor.execute(insert_query, params)
+        return cursor.lastrowid
+
     try:
         connection = conn()
         if connection:
             cursor = connection.cursor()
-
-            insert_query = "INSERT INTO credential (" \
-            "format, " \
-            "meta, " \
-            "user_id) " \
-            "VALUES (%s, %s, %s)"
             
-            cursor.execute(insert_query, (format, meta, user_id,))
+            cursor.execute(insert_query, params)
             
             connection.commit()
             
@@ -3508,63 +4398,57 @@ def insert_credential(format, meta, user_id):
 
 ## -credential-get
 def get_credentials(user_id):
+    connection = conn()
+    if connection is None:
+        raise DatabaseError("Could not connect to the database")
+ 
     try:
-        connection = conn()
-        if connection:
-            cursor = connection.cursor()
-
-            query = """
-                SELECT 
-                    c.id,
-                    c.format,
-                    c.meta,
-                    cl.id,
-                    cl.path
-
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT c.id, c.format, c.meta, cl.id, cl.path
                 FROM credential c
-
-                LEFT JOIN claim cl 
-                    ON cl.credential_id = c.id
-
+                LEFT JOIN claim cl ON cl.credential_id = c.id
                 WHERE c.user_id = %s
-            """
-
-            cursor.execute(query, (user_id,))
+                ORDER BY c.id, cl.id
+                """,
+                (user_id,),
+            )
             rows = cursor.fetchall()
-
-            result = {}
-
-            for (
-                cred_id,
-                format,
-                meta,
-                claim_id,
-                path
-            ) in rows:
-
-                if cred_id not in result:
-                    result[cred_id] = {
-                        "credential_id": cred_id,
-                        "format": format,
-                        "meta": deserialize_json(meta),
-                        "claims": []
-                    }
-
-                if claim_id:
-                    result[cred_id]["claims"].append({
-                        "claim_id": claim_id,
-                        "path": deserialize_json(path)
-                    })
-
-            return list(result.values())
-
+ 
+        result = {}
+        for cred_id, format, meta, claim_id, path in rows:
+            if cred_id not in result:
+                meta_value, legacy = deserialize_stored_json(meta, dict)
+                result[cred_id] = {
+                    "credential_id": cred_id,
+                    "format": format,
+                    "meta": meta_value,
+                    "claims": [],
+                }
+                if legacy:
+                    logger.warning(f"Credential {cred_id}: meta stored in a legacy format")
+                    result[cred_id]["legacy"] = True
+            if claim_id is not None:
+                path_value, legacy = deserialize_stored_json(path, list)
+                claim = {
+                    "claim_id": claim_id,
+                    "path": path_value,
+                }
+                if legacy:
+                    logger.warning(f"Credential {cred_id}, claim {claim_id}: path stored in a legacy format")
+                    claim["legacy"] = True
+                    result[cred_id]["legacy"] = True
+                result[cred_id]["claims"].append(claim)
+ 
+        return list(result.values())
+ 
     except pymysql.MySQLError as e:
-        logger.error(f"Error: {e}")
-        return []
+        logger.error(f"Error getting credentials for user {user_id}: {e}")
+        raise DatabaseError(str(e)) from e
+ 
     finally:
-        if connection:
-            cursor.close()
-            connection.close()
+        connection.close()
 
 def check_credentials(id):
     try:
@@ -3597,18 +4481,23 @@ def check_credentials(id):
             connection.close()
 
 ## -claim-insert 
-def insert_claim(credential_id, path):
+def insert_claim(credential_id, path, cursor=None):
+    insert_query = "INSERT INTO claim (" \
+    "credential_id, " \
+    "path) " \
+    "VALUES (%s, %s)"
+    params = (credential_id, path,)
+
+    if cursor is not None:
+        cursor.execute(insert_query, params)
+        return cursor.lastrowid
+
     try:
         connection = conn()
         if connection:
             cursor = connection.cursor()
-
-            insert_query = "INSERT INTO claim (" \
-            "credential_id, " \
-            "path) " \
-            "VALUES (%s, %s)"
             
-            cursor.execute(insert_query, (credential_id, path,))
+            cursor.execute(insert_query, params)
             
             connection.commit()
             
@@ -3633,8 +4522,14 @@ def search_wrp_public(
     providesattestation=None,
     intendeduseidentifier=None,
     isintermediary=None,
-    usesintermediary=None
+    usesintermediary=None,
+    wrp_ids=None
 ):
+    """Public Wallet Relying Party projection (GET /wrp).
+
+    wrp_ids (internal, not a query parameter) restricts the result to those Wallet Relying Parties;
+    GET /wrp/{identifier} uses it so both endpoints return the same object.
+    """
     try:
         connection = conn()
         if not connection:
@@ -3646,7 +4541,7 @@ def search_wrp_public(
             SELECT 
                 wrp.id,
                 wrp.trade_name,
-                wrp.is_intermediary,
+                wrps.is_intermediary,
 
                 mls.lang,
                 mls.content,
@@ -3661,14 +4556,17 @@ def search_wrp_public(
 
             FROM wallet_relying_party wrp
 
+            LEFT JOIN wallet_relying_party_service wrps
+                ON wrps.wallet_relying_party_id = wrp.id
+
             LEFT JOIN wrp_srv_description wsd
-                ON wsd.wrp_id = wrp.id
+                ON wsd.wrp_service_id = wrps.id
 
             LEFT JOIN multilanguage_string mls
                 ON mls.id = wsd.mls_id
 
             LEFT JOIN wrp_entitlement we
-                ON we.wrp_id = wrp.id
+                ON we.wrp_service_id = wrps.id
 
             LEFT JOIN provider p
                 ON p.id = wrp.provider_id
@@ -3680,10 +4578,10 @@ def search_wrp_public(
                 ON pol.id = pp.policy_id
 
             LEFT JOIN wrp_intermediary wi
-                ON wi.wrp_id = wrp.id
+                ON wi.wrp_service_id = wrps.id
 
             LEFT JOIN wrp_provided_attestation wrppa
-                on wrppa.wrp_id = wrp.id
+                ON wrppa.wrp_service_id = wrps.id
 
             LEFT JOIN provided_attestation pa
                 ON pa.id = wrppa.provided_attestation_id
@@ -3695,20 +4593,33 @@ def search_wrp_public(
 
         # filters
 
+        if wrp_ids is not None:
+            if not wrp_ids:
+                return []
+            query += " AND wrp.id IN (" + ", ".join(["%s"] * len(wrp_ids)) + ")"
+            params.extend(wrp_ids)
+
         if tradename:
             query += " AND wrp.trade_name LIKE %s"
             params.append(f"%{tradename}%")
 
         if isintermediary is not None:
-            query += " AND wrp.is_intermediary = %s"
+            query += """
+                AND wrp.id IN (
+                    SELECT s.wallet_relying_party_id
+                    FROM wallet_relying_party_service s
+                    WHERE s.is_intermediary = %s
+                )
+            """
             params.append(isintermediary)
 
         if entitlement:
             query += """
                 AND wrp.id IN (
-                    SELECT wrp_id 
-                    FROM wrp_entitlement
-                    WHERE entitlement LIKE %s
+                    SELECT s.wallet_relying_party_id
+                    FROM wallet_relying_party_service s
+                    JOIN wrp_entitlement we2 ON we2.wrp_service_id = s.id
+                    WHERE we2.entitlement LIKE %s
                 )
             """
             params.append(f"%{entitlement}%")
@@ -3730,10 +4641,12 @@ def search_wrp_public(
         if providesattestation:
             query += """
                 AND wrp.id IN (
-                    SELECT wrppa.wrp_id
-                    FROM wrp_provided_attestation wrppa
+                    SELECT s.wallet_relying_party_id
+                    FROM wallet_relying_party_service s
+                    JOIN wrp_provided_attestation wrppa2
+                        ON wrppa2.wrp_service_id = s.id
                     JOIN provided_attestation pa 
-                        ON pa.id = wrppa.provided_attestation_id
+                        ON pa.id = wrppa2.provided_attestation_id
                     WHERE pa.format LIKE %s
                 )
             """
@@ -3742,10 +4655,12 @@ def search_wrp_public(
         if intendeduseidentifier:
             query += """
                 AND wrp.id IN (
-                    SELECT wi.wrp_id
-                    FROM wrp_intended_use wi
+                    SELECT s.wallet_relying_party_id
+                    FROM wallet_relying_party_service s
+                    JOIN wrp_intended_use wiu2
+                        ON wiu2.wrp_service_id = s.id
                     JOIN intended_use iu 
-                        ON iu.id = wi.intended_use_id
+                        ON iu.id = wiu2.intended_use_id
                     WHERE iu.intended_use_identifier LIKE %s
                 )
             """
@@ -3755,13 +4670,18 @@ def search_wrp_public(
             if usesintermediary:
                 query += """
                     AND wrp.id IN (
-                        SELECT wrp_id FROM wrp_intermediary
+                        SELECT s.wallet_relying_party_id
+                        FROM wallet_relying_party_service s
+                        JOIN wrp_intermediary wi2 ON wi2.wrp_service_id = s.id
                     )
                 """
             else:
                 query += """
                     AND wrp.id NOT IN (
-                        SELECT wrp_id FROM wrp_intermediary
+                        SELECT s.wallet_relying_party_id
+                        FROM wallet_relying_party_service s
+                        JOIN wrp_intermediary wi2 ON wi2.wrp_service_id = s.id
+                        WHERE s.wallet_relying_party_id IS NOT NULL
                     )
                 """
 
@@ -3818,12 +4738,18 @@ def search_wrp_public(
                     "srvDescription": [],
                     "entitlements": [],
                     "providesAttestations": [],
-                    "isIntermediary": bool(is_intermediary) if is_intermediary is not None else None,
+                    "isIntermediary": None,
                     "usesIntermediary": None,
                     "policyURI": None
                 }
 
             wrp = result[wrp_id]
+
+            # isIntermediary: True if any of the WRP services is an intermediary
+            if is_intermediary:
+                wrp["isIntermediary"] = True
+            elif is_intermediary is not None and wrp["isIntermediary"] is None:
+                wrp["isIntermediary"] = False
 
             # srvDescription
             if lang and content:
@@ -3886,6 +4812,7 @@ def get_wrp_by_identifier(identifier):
             JOIN identifier i ON i.id = lei.identifier_id
 
             WHERE i.identifier = %s
+            ORDER BY wrp.id
         """
 
         cursor.execute(query, (identifier,))
@@ -3896,7 +4823,8 @@ def get_wrp_by_identifier(identifier):
 
         wrp_id = row[0]
 
-        return get_wrp_id(wrp_id)
+        # same projection as GET /wrp
+        return search_wrp_public(wrp_ids=[wrp_id])
 
     except Exception as e:
         logger.error(e)
@@ -3914,7 +4842,7 @@ def check_intended_use(
         cursor = connection.cursor()
 
         query = """
-            SELECT 1
+            SELECT c.meta, cl.path
             FROM wallet_relying_party wrp
 
             JOIN provider p 
@@ -3926,8 +4854,10 @@ def check_intended_use(
             JOIN identifier i 
                 ON i.id = lei.identifier_id
 
+            JOIN wallet_relying_party_service wrps
+                ON wrps.wallet_relying_party_id = wrp.id
             JOIN wrp_intended_use wi 
-                ON wi.wrp_id = wrp.id
+                ON wi.wrp_service_id = wrps.id
             JOIN intended_use iu 
                 ON iu.id = wi.intended_use_id
 
@@ -3952,20 +4882,21 @@ def check_intended_use(
             query += " AND c.format = %s"
             params.append(credential_format)
 
-        if credential_meta:
-            query += " AND c.meta = %s"
-            params.append(credential_meta)
-
-        if claim_path:
-            query += " AND cl.path = %s"
-            params.append(claim_path)
-
-        query += " LIMIT 1"
-
         cursor.execute(query, tuple(params))
-        result = cursor.fetchone()
 
-        return result is not None
+        # meta and path are compared as JSON values, not as text (#55)
+        for meta, path in cursor.fetchall():
+            try:
+                if credential_meta is not None and deserialize_json(meta) != credential_meta:
+                    continue
+                if claim_path is not None and deserialize_json(path) != claim_path:
+                    continue
+            except ValueError as e:
+                logger.debug(f"check_intended_use: skipping row with undecodable meta/path: {e}")
+                continue
+            return True
+
+        return False
 
     except Exception as e:
         logger.error(e)
@@ -4060,3 +4991,62 @@ def insert_registration_certificate(
         if connection:
             cursor.close()
             connection.close()
+
+def insert_credentials_with_claims(credentials, user_id):
+    credential_ids = []
+
+    try:
+        with transaction() as cursor:
+            for credential in credentials:
+                credential_id = insert_credential(credential["format"], credential["meta"], user_id, cursor=cursor)
+
+                for path in credential["paths"]:
+                    insert_claim(credential_id, path, cursor=cursor)
+
+                credential_ids.append(credential_id)
+    except DuplicateError as e:
+        raise DuplicateCredentialError(str(e)) from e
+
+    logger.info(f"Credentials successfully added. IDs: {credential_ids}")
+    return credential_ids
+
+def get_claim(user_id):
+    connection = conn()
+    if connection is None:
+        raise DatabaseError("Could not connect to the database")
+
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT cl.id, cl.credential_id, cl.path
+                FROM claim cl
+                JOIN credential c ON c.id = cl.credential_id
+                WHERE c.user_id = %s
+                ORDER BY cl.credential_id, cl.id
+                """,
+                (user_id,),
+            )
+            rows = cursor.fetchall()
+
+        result = []
+        for claim_id, credential_id, path in rows:
+            path_value, legacy = deserialize_stored_json(path, list)
+            claim = {
+                "claim_id": claim_id,
+                "credential_id": credential_id,
+                "path": path_value,
+            }
+            if legacy:
+                logger.warning(f"Credential {credential_id}, claim {claim_id}: path stored in a legacy format")
+                claim["legacy"] = True
+            result.append(claim)
+
+        return result
+
+    except pymysql.MySQLError as e:
+        logger.error(f"Error getting claims for user {user_id}: {e}")
+        raise DatabaseError(str(e)) from e
+
+    finally:
+        connection.close()
