@@ -1839,7 +1839,7 @@ paths:
         | `format` | string | Credential format as defined in the TS5 specification. |
         | `meta` | string | Credential metadata. |
         | `claims` | array<object> | Collection of Claim objects associated with the Credential. |
-        | `claims.path` | array<object> | JSON path identifying the claim within the Credential. |
+        | `claims.path` | array<string \| integer \| null> | DCQL claims path pointer (OpenID4VP 1.0, §7): a non-empty array whose elements are strings (object keys), non-negative integers (array indices) or null (all elements of an array). |
 
       tags:
         - Credential
@@ -1890,12 +1890,21 @@ paths:
                           properties:
                             path:
                               type: array
-                              description: JSON path(s) identifying the claim within the Credential.
+                              minItems: 1
+                              description: |
+                                DCQL claims path pointer (OpenID4VP 1.0, §7) identifying the claim within
+                                the Credential. Each element is a string (object key), a non-negative
+                                integer (array index) or null (all elements of an array). Any other
+                                element is rejected with HTTP 400.
                               items:
-                                type: string
+                                nullable: true
+                                oneOf:
+                                  - type: string
+                                  - type: integer
+                                    minimum: 0
                               example:
-                                - "$.credentialSubject.family_name"
-                                - "$.credentialSubject.given_name"
+                                - "nationalities"
+                                - null
 
       responses:
         "201":
@@ -2010,7 +2019,13 @@ paths:
                               path:
                                 oneOf:
                                   - type: array
-                                    items: {}
+                                    description: DCQL claims path pointer (strings, non-negative integers or null).
+                                    items:
+                                      nullable: true
+                                      oneOf:
+                                        - type: string
+                                        - type: integer
+                                          minimum: 0
                                   - type: string
                                     description: Legacy row; the path as stored (see `legacy`), e.g. "$.address".
                                 example:
@@ -3595,7 +3610,13 @@ paths:
                         path:
                           oneOf:
                             - type: array
-                              items: {}
+                              description: DCQL claims path pointer (strings, non-negative integers or null).
+                              items:
+                                nullable: true
+                                oneOf:
+                                  - type: string
+                                  - type: integer
+                                    minimum: 0
                             - type: string
                               description: Legacy row; the path as stored (see `legacy`), e.g. "$.address".
                           example:
@@ -4299,7 +4320,7 @@ paths:
         | Parameter | Description |
         |-----------|-------------|
         | `identifier` | Wallet Relying Party identifier. |
-        | `claim_path` | JSON path of the claim to verify. |
+        | `claim_path` | DCQL claims path pointer of the claim to verify, as a JSON array (strings, non-negative integers or null). |
         | `credential_format` | Credential format as defined in TS5. |
         | `credential_meta` | Credential metadata associated with the credential. |
         | `intended_use_identifier` | Intended Use identifier to verify. |
@@ -4314,10 +4335,17 @@ paths:
 
         - in: query
           name: claim_path
-          description: Path of the claim, as a non-empty JSON array. Compared as a JSON value, not as text.
+          description: |
+            Path of the claim, as a non-empty JSON array whose elements are strings, non-negative
+            integers or null (DCQL claims path pointer, OpenID4VP 1.0, §7). Compared as a JSON value,
+            not as text.
           schema:
             type: string
-          example: '["given_name"]'
+          examples:
+            name:
+              value: '["given_name"]'
+            allElements:
+              value: '["nationalities", null]'
 
         - in: query
           name: credential_format
@@ -4355,7 +4383,8 @@ paths:
         "400":
           description: |
             Missing required fields, or `claim_path` / `credential_meta` is not valid
-            JSON of the expected type (a non-empty array / an object).
+            JSON of the expected type (a non-empty array of strings, non-negative integers
+            or nulls / an object).
           content:
             application/json:
               schema:
@@ -4376,7 +4405,7 @@ paths:
                   value:
                     status: error
                     code: 400
-                    message: Invalid 'claim_path'. Expected a non-empty JSON array.
+                    message: Invalid 'claim_path'. Expected a non-empty JSON array of strings, non-negative integers or nulls.
                 invalid_credential_meta:
                   summary: Invalid credential_meta
                   value:

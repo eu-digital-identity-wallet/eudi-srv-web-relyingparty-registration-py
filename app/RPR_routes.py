@@ -1429,7 +1429,10 @@ def create_credential():
  
             if len(claim["path"]) == 0:
                 return error_response("Field 'path' cannot be empty.")
-            
+
+            if not db.is_claim_path(claim["path"]):
+                return error_response("Each element in 'path' must be a string, a non-negative integer or null.")
+
     to_insert = [
         {
             "format": credential["format"],
@@ -2901,8 +2904,10 @@ def check_intended_use():
             claim_path = json.loads(claim_path)
         except ValueError:
             claim_path = None
-        if not isinstance(claim_path, list) or not claim_path:
-            return error_invalid("Invalid 'claim_path'. Expected a non-empty JSON array.")
+        if not db.is_claim_path(claim_path):
+            return error_invalid(
+                "Invalid 'claim_path'. Expected a non-empty JSON array of strings, non-negative integers or nulls."
+            )
     else:
         claim_path = None
 

@@ -80,6 +80,16 @@ def serialize_json(value):
 def deserialize_json(value):
     return json.loads(value) if value else None
 
+def is_claim_path(value):
+    """A DCQL claims path pointer (OpenID4VP 1.0, §7): a non-empty list whose elements
+    are strings, non-negative integers or null (#52). bool is not an integer here."""
+    return isinstance(value, list) and bool(value) and all(
+        element is None
+        or isinstance(element, str)
+        or (isinstance(element, int) and not isinstance(element, bool) and element >= 0)
+        for element in value
+    )
+
 def deserialize_stored_json(value, expected_type):
     """Decode a credential/provided attestation meta (dict) or a claim path (list).
 

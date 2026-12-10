@@ -191,9 +191,24 @@ def test_legacy_row_is_skipped_and_a_valid_row_still_matches(client, db_rows):
     assert payload(response) is True
 
 
+# --- DCQL claims path pointers: string, non-negative integer, null (#52) -------
+
+@pytest.mark.parametrize("path", [
+    ["nationalities", None],
+    ["degrees", None, "type"],
+    ["addresses", 0, "street"],
+])
+def test_dcql_path_with_null_or_index_matches(client, db_rows, path):
+    db_rows.add(PID_META, path)
+    response = check(client, claim_path=json.dumps(path), credential_meta=json.dumps(PID_META))
+    assert payload(response) is True
+
+
 # --- invalid input -> 400 (error_invalid, not signed) -------------------------
 
-CLAIM_PATH_ERROR = "Invalid 'claim_path'. Expected a non-empty JSON array."
+CLAIM_PATH_ERROR = (
+    "Invalid 'claim_path'. Expected a non-empty JSON array of strings, non-negative integers or nulls."
+)
 META_ERROR = "Invalid 'credential_meta'. Expected a JSON object."
 
 
@@ -203,6 +218,14 @@ META_ERROR = "Invalid 'credential_meta'. Expected a JSON object."
     ("claim_path", "null", CLAIM_PATH_ERROR),
     ("claim_path", "[]", CLAIM_PATH_ERROR),
     ("claim_path", '{"a": 1}', CLAIM_PATH_ERROR),
+    # elements that are not a string, a non-negative integer or null (#52)
+    ("claim_path", '["a", -1]', CLAIM_PATH_ERROR),
+    ("claim_path", '["a", true]', CLAIM_PATH_ERROR),
+    ("claim_path", '["a", false]', CLAIM_PATH_ERROR),  # would equal a stored 0 in Python
+    ("claim_path", '["a", 1.5]', CLAIM_PATH_ERROR),
+    ("claim_path", '["a", {}]', CLAIM_PATH_ERROR),
+    ("claim_path", '["a", []]', CLAIM_PATH_ERROR),
+    ("claim_path", '["a", ["b"]]', CLAIM_PATH_ERROR),
     ("credential_meta", '{"vct_values": ', META_ERROR),
     ("credential_meta", "[]", META_ERROR),
     ("credential_meta", '"x"', META_ERROR),
