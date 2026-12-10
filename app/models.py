@@ -80,6 +80,21 @@ def serialize_json(value):
 def deserialize_json(value):
     return json.loads(value) if value else None
 
+def deserialize_stored_json(value, expected_type):
+    """Decode a credential/provided attestation meta (dict) or a claim path (list).
+
+    Returns (value, legacy). Rows written by old versions of /credential/create
+    (path as text such as "$.address", meta as a plain string) are not JSON of
+    the expected type: they are returned as stored, with legacy=True (#51).
+    """
+    try:
+        decoded = deserialize_json(value)
+    except ValueError:
+        return value, True
+    if not isinstance(decoded, expected_type) or (expected_type is list and not decoded):
+        return value, True
+    return decoded, False
+
 def check_user(hash_pid):
     try:
         connection = conn()
@@ -2921,11 +2936,17 @@ def get_wrp_service_id(wrp_service_id):
                     if obj not in wrp["intendedUses"]:
                         wrp["intendedUses"].append(obj)
 
-                # Provided Attestation
-                if pa_id:
+                # Provided Attestation (signed into the WRPRC: a legacy row is never signed, #51)
+                if pa_id is not None:
+                    meta, legacy = deserialize_stored_json(pa_meta, dict)
+                    if legacy:
+                        raise InvalidDataError(
+                            f"Provided attestation {pa_id}: meta is stored in a legacy format ({pa_meta!r}); "
+                            f"it must be a JSON object. Update the provided attestation before issuing a certificate."
+                        )
                     obj = {
                         "format": pa_format, 
-                        "meta": deserialize_json(pa_meta)
+                        "meta": meta
                     }
                     if obj not in wrp["provides_attestations"]:
                         wrp["provides_attestations"].append(obj)
@@ -3353,11 +3374,16 @@ def get_provided_attestation(user_id):
             result = []
 
             for pa_id, format_, meta in rows:
-                result.append({
+                meta_value, legacy = deserialize_stored_json(meta, dict)
+                attestation = {
                     "provided_attestation_id": pa_id,
                     "format": format_,
-                    "meta": deserialize_json(meta)
-                })
+                    "meta": meta_value
+                }
+                if legacy:
+                    logger.warning(f"Provided attestation {pa_id}: meta stored in a legacy format")
+                    attestation["legacy"] = True
+                result.append(attestation)
 
             return result
 
@@ -4186,6 +4212,7 @@ def get_intended_use_id(intended_use_id):
                     c.format,
                     c.meta,
 
+                    cl.id,
                     cl.path
 
                 FROM intended_use iu
@@ -4224,7 +4251,7 @@ def get_intended_use_id(intended_use_id):
                 lang, content,
                 pol_id, policy_uri, policy_type,
                 cred_id, cred_format, cred_meta,
-                claim_path
+                claim_id, claim_path
             ) in rows:
 
                 # Intended Use base
@@ -4264,12 +4291,18 @@ def get_intended_use_id(intended_use_id):
                         })
                         iu["_policy_seen"].add(key)
 
-                # CREDENTIALS
+                # CREDENTIALS (signed into the WRPRC: a legacy row is never signed, #51)
                 if cred_id:
                     if cred_id not in iu["credentials"]:
+                        meta, legacy = deserialize_stored_json(cred_meta, dict)
+                        if legacy:
+                            raise InvalidDataError(
+                                f"Credential {cred_id}: meta is stored in a legacy format ({cred_meta!r}); "
+                                f"it must be a JSON object. Update the credential before issuing a certificate."
+                            )
                         iu["credentials"][cred_id] = {
                             "format": cred_format,
-                            "meta": deserialize_json(cred_meta),
+                            "meta": meta,
                             "claim": [],
                             "_claims_seen": set()
                         }
@@ -4277,9 +4310,16 @@ def get_intended_use_id(intended_use_id):
                     cred = iu["credentials"][cred_id]
 
                     # CLAIMS
-                    if claim_path and claim_path not in cred["_claims_seen"]:
+                    if claim_id is not None and claim_path not in cred["_claims_seen"]:
+                        path, legacy = deserialize_stored_json(claim_path, list)
+                        if legacy:
+                            raise InvalidDataError(
+                                f"Credential {cred_id}, claim {claim_id}: path is stored in a legacy format "
+                                f"({claim_path!r}); it must be a non-empty JSON array. "
+                                f"Update the credential before issuing a certificate."
+                            )
                         cred["claim"].append({
-                            "path": deserialize_json(claim_path)
+                            "path": path
                         })
                         cred["_claims_seen"].add(claim_path)
 
@@ -4369,21 +4409,31 @@ def get_credentials(user_id):
         result = {}
         for cred_id, format, meta, claim_id, path in rows:
             if cred_id not in result:
+                meta_value, legacy = deserialize_stored_json(meta, dict)
                 result[cred_id] = {
                     "credential_id": cred_id,
                     "format": format,
-                    "meta": deserialize_json(meta),
+                    "meta": meta_value,
                     "claims": [],
                 }
-            if claim_id:
-                result[cred_id]["claims"].append({
+                if legacy:
+                    logger.warning(f"Credential {cred_id}: meta stored in a legacy format")
+                    result[cred_id]["legacy"] = True
+            if claim_id is not None:
+                path_value, legacy = deserialize_stored_json(path, list)
+                claim = {
                     "claim_id": claim_id,
-                    "path": deserialize_json(path),
-                })
+                    "path": path_value,
+                }
+                if legacy:
+                    logger.warning(f"Credential {cred_id}, claim {claim_id}: path stored in a legacy format")
+                    claim["legacy"] = True
+                    result[cred_id]["legacy"] = True
+                result[cred_id]["claims"].append(claim)
  
         return list(result.values())
  
-    except (pymysql.MySQLError, ValueError) as e:  # ValueError: JSON inválido na BD
+    except pymysql.MySQLError as e:
         logger.error(f"Error getting credentials for user {user_id}: {e}")
         raise DatabaseError(str(e)) from e
  
@@ -4969,16 +5019,22 @@ def get_claim(user_id):
             )
             rows = cursor.fetchall()
 
-        return [
-            {
+        result = []
+        for claim_id, credential_id, path in rows:
+            path_value, legacy = deserialize_stored_json(path, list)
+            claim = {
                 "claim_id": claim_id,
                 "credential_id": credential_id,
-                "path": deserialize_json(path),
+                "path": path_value,
             }
-            for claim_id, credential_id, path in rows
-        ]
+            if legacy:
+                logger.warning(f"Credential {credential_id}, claim {claim_id}: path stored in a legacy format")
+                claim["legacy"] = True
+            result.append(claim)
 
-    except (pymysql.MySQLError, ValueError) as e:
+        return result
+
+    except pymysql.MySQLError as e:
         logger.error(f"Error getting claims for user {user_id}: {e}")
         raise DatabaseError(str(e)) from e
 

@@ -29,6 +29,10 @@ TERMS = "http://data.europa.eu/eudi/policy/terms-and-conditions"
 
 ROUTES = ["/intended_use/certificate", "/intended_use/certificate_error"]
 
+# The real models, before fake_db replaces them: used by the legacy rows tests (#51).
+REAL_GET_INTENDED_USE_ID = routes.db.get_intended_use_id
+REAL_GET_WRP_SERVICE_ID = routes.db.get_wrp_service_id
+
 JWS_PROTECTED = "eyJhbGciOiJFUzI1NiJ9"
 JWS_SIGNATURE = "c2lnbmF0dXJl"
 COSE_DOCUMENT = base64.b64encode(b"signed-cose").decode()
@@ -487,6 +491,162 @@ def test_certificate_not_stored_is_500(client, services, fake_db):
     response = client.post("/intended_use/certificate", json=request_body("/intended_use/certificate"))
 
     assert_error(response, 500, "Error saving the registration certificate.")
+
+
+# --- rows stored in a legacy format (#51) ------------------------------------------
+# get_intended_use_id / get_wrp_service_id run for real on a mocked cursor.
+
+class StoredRowsCursor:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def execute(self, query, params=None):
+        pass
+
+    def fetchall(self):
+        return list(self.rows)
+
+    def close(self):
+        pass
+
+
+class StoredRowsConnection:
+    def __init__(self, rows):
+        self._cursor = StoredRowsCursor(rows)
+
+    def cursor(self):
+        return self._cursor
+
+    def close(self):
+        pass
+
+
+PID_META = {"vct_values": ["urn:test"]}
+
+
+def intended_use_rows(meta, path, claim_id=4):
+    """get_intended_use_id rows: Intended Use 11 with credential 3 and claim claim_id
+    (None: a credential without claims, the LEFT JOIN gives cl.* NULL)."""
+    return [
+        (11, "USE-001", "2026-01-01 00:00:00", None, "en", "Log in",
+         2, "https://rp.test/privacy", PRIVACY_POLICY,
+         3, "dc+sd-jwt", meta, claim_id, path),
+    ]
+
+
+def wrp_service_rows(pa_meta, pa_id=61, pa_format="dc+sd-jwt"):
+    """get_wrp_service_id rows: service 21 with provided attestation pa_id
+    (None: no provided attestation, the LEFT JOIN gives pa.* NULL)."""
+    return [
+        (21, "Test Service", "svc-1", 0, 31, 41, "Test WRP",
+         "https://rp.test/support", "https://uri.etsi.org/19475/Entitlement/Service_Provider",
+         None, "en", "A test service", 11, "USE-001",
+         pa_id, pa_format, pa_meta),
+    ]
+
+
+@pytest.fixture
+def stored_intended_use(monkeypatch, fake_db):
+    def use(meta, path, **kwargs):
+        rows = intended_use_rows(meta, path, **kwargs)
+        monkeypatch.setattr(routes.db, "get_intended_use_id", REAL_GET_INTENDED_USE_ID)
+        monkeypatch.setattr(routes.db, "conn", lambda: StoredRowsConnection(rows))
+    return use
+
+
+@pytest.fixture
+def stored_wrp_service(monkeypatch, fake_db):
+    def use(pa_meta, **kwargs):
+        rows = wrp_service_rows(pa_meta, **kwargs)
+        monkeypatch.setattr(routes.db, "get_wrp_service_id", REAL_GET_WRP_SERVICE_ID)
+        monkeypatch.setattr(routes.db, "conn", lambda: StoredRowsConnection(rows))
+    return use
+
+
+def test_valid_stored_rows_are_signed(client, services, stored_intended_use):
+    stored_intended_use(json.dumps(PID_META), json.dumps(["given_name"]))
+
+    response = client.post("/intended_use/certificate", json=request_body("/intended_use/certificate"))
+
+    assert response.status_code == 200, response.get_data(as_text=True)
+    assert signed_claims(services)["credentials"] == [
+        {"format": "dc+sd-jwt", "meta": PID_META, "claim": [{"path": ["given_name"]}]}
+    ]
+
+
+def test_valid_stored_provided_attestation_is_signed(client, services, stored_wrp_service):
+    stored_wrp_service(json.dumps(PID_META))
+
+    response = client.post("/intended_use/certificate", json=request_body("/intended_use/certificate"))
+
+    assert response.status_code == 200, response.get_data(as_text=True)
+    assert signed_claims(services)["provides_attestations"] == [{"format": "dc+sd-jwt", "meta": PID_META}]
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_credential_without_claims_is_signed(client, services, stored_intended_use, route):
+    stored_intended_use(json.dumps(PID_META), None, claim_id=None)
+
+    response = client.post(route, json=request_body(route))
+
+    assert response.status_code == 200, response.get_data(as_text=True)
+    assert signed_claims(services)["credentials"] == [{"format": "dc+sd-jwt", "meta": PID_META, "claim": []}]
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_service_without_provided_attestations_is_signed(client, services, stored_wrp_service, route):
+    stored_wrp_service(None, pa_id=None, pa_format=None)
+
+    response = client.post(route, json=request_body(route))
+
+    assert response.status_code == 200, response.get_data(as_text=True)
+    assert "provides_attestations" not in signed_claims(services)
+
+
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize("legacy_path", [
+    "$.address",    # not JSON: was a generic 500
+    '"address"',    # valid JSON string: was signed without warning
+    "42",           # valid JSON number: was signed without warning
+    "[]",
+    "",
+])
+def test_legacy_claim_path_is_422_and_not_signed(client, services, fake_db, stored_intended_use, route, legacy_path):
+    stored_intended_use(json.dumps(PID_META), legacy_path)
+
+    response = client.post(route, json=request_body(route))
+
+    message = assert_error(response, 422)["message"]
+    assert message.startswith("Credential 3, claim 4: path is stored in a legacy format")
+    assert repr(legacy_path) in message
+    assert services.calls == []  # no status list index taken, nothing sent to the signer
+    assert fake_db["inserted"] == []
+
+
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize("legacy_meta", ["pid", '"pid"', "42"])
+def test_legacy_credential_meta_is_422_and_not_signed(client, services, fake_db, stored_intended_use, route, legacy_meta):
+    stored_intended_use(legacy_meta, json.dumps(["given_name"]))
+
+    response = client.post(route, json=request_body(route))
+
+    message = assert_error(response, 422)["message"]
+    assert message.startswith("Credential 3: meta is stored in a legacy format")
+    assert services.calls == []
+    assert fake_db["inserted"] == []
+
+
+@pytest.mark.parametrize("route", ROUTES)
+@pytest.mark.parametrize("legacy_meta", ["pid", "42"])
+def test_legacy_provided_attestation_is_422_and_not_signed(client, services, fake_db, stored_wrp_service, route, legacy_meta):
+    stored_wrp_service(legacy_meta)
+
+    response = client.post(route, json=request_body(route))
+
+    message = assert_error(response, 422)["message"]
+    assert message.startswith("Provided attestation 61: meta is stored in a legacy format")
+    assert services.calls == []
+    assert fake_db["inserted"] == []
 
 
 # --- final guard ----------------------------------------------------------------

@@ -12,6 +12,8 @@
 - `/wallet_rp/certificate` and `/wallet_rp/certificate_error` crashed with `UnboundLocalError` when the EJBCA Management CA file was missing or invalid. They now answer HTTP 500 with a JSON error, before EJBCA is called.
 - The p12 returned by /wallet_rp/certificate and /wallet_rp/certificate_error now includes the issuing CA chain returned by EJBCA instead of omitting it or including the Management CA (#56).
 - /wrp/check-intended-use compared credential_meta and claim_path as text, so compact or reordered JSON returned false (#55).
+- Credentials, claims and provided attestations stored by old versions of /credential/create and /provided_attestation/create (path as text such as `$.address`, meta as a plain string) made /credential/list, /list_claim and /provided_attestation/list fail with HTTP 500. The lists now return those rows as stored, marked with `"legacy": true` (#51).
+- /intended_use/certificate, /intended_use/certificate_error, /wallet_rp/certificate and /wallet_rp/certificate_error failed with HTTP 500 on those rows, and a path or meta stored as valid JSON of the wrong type (`"address"`, `42`) was signed into the WRPRC. They now answer HTTP 422 naming the credential, claim or provided attestation to fix, and nothing is signed (#51).
 
 ---
 

@@ -2964,7 +2964,11 @@ def wrp_access_certificate():
     if user_id != db.check_wrp_service(wrp_service_id):
         return error_invalid(f"Wallet Relying Party Service id {wrp_service_id} doesn't belong to this user")
     
-    wrp_service = db.get_wrp_service_id(wrp_service_id)
+    try:
+        wrp_service = db.get_wrp_service_id(wrp_service_id)
+    except db.InvalidDataError as e:
+        # a provided attestation stored in a legacy format (#51)
+        return error_invalid(str(e), code=422)
 
     if not wrp_service:
         return error_invalid(
@@ -3192,6 +3196,9 @@ def run_certificate_route(handler):
         return handler()
     except CertificateIssueError as e:
         return e.response
+    except db.InvalidDataError as e:
+        # credential, claim or provided attestation stored in a legacy format (#51)
+        return error_invalid(str(e), code=422)
     except Exception:
         logger.exception(f"Unhandled error on {request.method} {request.path}")
         return error_server()
@@ -3694,7 +3701,11 @@ def wrp_access_certificate_error():
     if user_id != db.check_wrp_service(wrp_service_id):
         return error_invalid(f"Wallet Relying Party Service id {wrp_service_id} doesn't belong to this user")
 
-    wrp_service = db.get_wrp_service_id(wrp_service_id)
+    try:
+        wrp_service = db.get_wrp_service_id(wrp_service_id)
+    except db.InvalidDataError as e:
+        # a provided attestation stored in a legacy format (#51)
+        return error_invalid(str(e), code=422)
 
     if not wrp_service:
         return error_invalid(

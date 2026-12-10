@@ -1987,21 +1987,39 @@ paths:
                           type: string
                           example: "jwt_vc"
                         meta:
-                          type: object
+                          oneOf:
+                            - type: object
+                            - type: string
+                              description: Legacy row; the meta as stored (see `legacy`).
                           example:
                             vct_values:
                               - "urn:eudi:pid:1"
+                        legacy:
+                          type: boolean
+                          description: |
+                            Present (true) only when the meta or a claim path of this credential
+                            was stored in a legacy format by an old version of `/credential/create`.
+                            The value is returned as stored; the credential must be fixed before
+                            it can be used in a registration certificate.
+                          example: true
                         claims:
                           type: array
                           items:
                             type: object
                             properties:
                               path:
-                                type: array
-                                items: {}
+                                oneOf:
+                                  - type: array
+                                    items: {}
+                                  - type: string
+                                    description: Legacy row; the path as stored (see `legacy`), e.g. "$.address".
                                 example:
                                   - "credentialSubject"
                                   - "family_name"
+                              legacy:
+                                type: boolean
+                                description: Present (true) only when this path was stored in a legacy format.
+                                example: true
 
         "400":
           description: Invalid input or missing fields
@@ -2585,10 +2603,20 @@ paths:
                           type: string
                           example: "jwt"
                         meta:
-                          type: object
+                          oneOf:
+                            - type: object
+                            - type: string
+                              description: Legacy row; the meta as stored (see `legacy`).
                           example:
                             vct_values:
                               - "urn:eudi:pid:1"
+                        legacy:
+                          type: boolean
+                          description: |
+                            Present (true) only when the meta was stored in a legacy format.
+                            The value is returned as stored; the provided attestation must be
+                            fixed before it can be used in a registration certificate.
+                          example: true
 
         "400":
           description: Invalid input or missing fields
@@ -3545,6 +3573,39 @@ paths:
       responses:
         "200":
           description: Claims retrieved successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: Claims retrieved successfully.
+                  claim:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        claim_id:
+                          type: integer
+                          example: 1
+                        credential_id:
+                          type: integer
+                          example: 1
+                        path:
+                          oneOf:
+                            - type: array
+                              items: {}
+                            - type: string
+                              description: Legacy row; the path as stored (see `legacy`), e.g. "$.address".
+                          example:
+                            - "family_name"
+                        legacy:
+                          type: boolean
+                          description: |
+                            Present (true) only when this path was stored in a legacy format by an
+                            old version of `/credential/create`. The path is returned as stored.
+                          example: true
 
   /list_full_info:
     post:
@@ -3718,6 +3779,8 @@ paths:
 
         "400":
           $ref: "#/components/responses/CertificateBadRequest"
+        "422":
+          $ref: "#/components/responses/CertificateLegacyData"
         "500":
           $ref: "#/components/responses/CertificateServerError"
         "502":
@@ -3823,6 +3886,8 @@ paths:
 
         "400":
           $ref: "#/components/responses/CertificateBadRequest"
+        "422":
+          $ref: "#/components/responses/CertificateLegacyData"
         "500":
           $ref: "#/components/responses/CertificateServerError"
         "502":
@@ -3928,6 +3993,8 @@ paths:
         "403":
           description: Resource does not belong to the authenticated user
 
+        "422":
+          $ref: "#/components/responses/CertificateLegacyData"
         "500":
           description: Internal server error
 
@@ -4038,6 +4105,8 @@ paths:
         "403":
           description: Resource does not belong to the authenticated user
 
+        "422":
+          $ref: "#/components/responses/CertificateLegacyData"
         "500":
           description: Internal server error
 
@@ -4706,6 +4775,40 @@ components:
                 status: error
                 code: 502
                 message: Signing service returned an invalid response
+
+    CertificateLegacyData:
+      description: >
+        A credential, claim or provided attestation of this request is stored in a
+        legacy format by an old version of `/credential/create` or
+        `/provided_attestation/create` (claim path as text such as `$.address`,
+        meta as a plain string, or valid JSON of the wrong type). The message names
+        the record to fix; it is listed with `"legacy": true` by `/credential/list`,
+        `/list_claim` or `/provided_attestation/list`. Nothing is signed and no
+        certificate is issued. `/wallet_rp/certificate` and
+        `/wallet_rp/certificate_error` only check provided attestations.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            legacyClaimPath:
+              summary: Claim path stored in a legacy format (/intended_use/certificate*)
+              value:
+                status: error
+                code: 422
+                message: "Credential 3, claim 4: path is stored in a legacy format ('$.address'); it must be a non-empty JSON array. Update the credential before issuing a certificate."
+            legacyCredentialMeta:
+              summary: Credential meta stored in a legacy format (/intended_use/certificate*)
+              value:
+                status: error
+                code: 422
+                message: "Credential 3: meta is stored in a legacy format ('pid'); it must be a JSON object. Update the credential before issuing a certificate."
+            legacyProvidedAttestationMeta:
+              summary: Provided attestation meta stored in a legacy format (all certificate routes)
+              value:
+                status: error
+                code: 422
+                message: "Provided attestation 61: meta is stored in a legacy format ('pid'); it must be a JSON object. Update the provided attestation before issuing a certificate."
 
     CertificateServerError:
       description: Database or internal error. No certificate is issued.
