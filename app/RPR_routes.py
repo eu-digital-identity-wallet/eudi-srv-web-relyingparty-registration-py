@@ -3065,10 +3065,20 @@ def wrp_access_certificate():
 
     certificate = x509.load_der_x509_certificate(certificate_bytes, default_backend())
 
+    # Issuing CA chain returned by EJBCA (include_chain), in its order, without the certificate itself
+    certificate_chain = [base64.b64decode(ca) for ca in response.get("certificate_chain") or []]
+    certificate_chain = [
+        x509.load_der_x509_certificate(ca_bytes, default_backend())
+        for ca_bytes in certificate_chain if ca_bytes != certificate_bytes
+    ] or None
+
+    if certificate_chain is None:
+        logger.warning(f"EJBCA returned no issuing CA chain for {country} ({certificateAuthorityName}): the p12 has no CA certificates.")
+
     serial_number=response["serial_number"]
 
     p12=pkcs12.serialize_key_and_certificates(
-        name=tradeName.encode("utf-8"),key=priv_key,cert=certificate, cas=list().append(trustCA),
+        name=tradeName.encode("utf-8"),key=priv_key,cert=certificate, cas=certificate_chain,
         encryption_algorithm=serialization.BestAvailableEncryption(password.encode("utf-8"))
     )
 
@@ -3785,6 +3795,16 @@ def wrp_access_certificate_error():
 
     certificate = x509.load_der_x509_certificate(certificate_bytes, default_backend())
 
+    # Issuing CA chain returned by EJBCA (include_chain), in its order, without the certificate itself
+    certificate_chain = [base64.b64decode(ca) for ca in response.get("certificate_chain") or []]
+    certificate_chain = [
+        x509.load_der_x509_certificate(ca_bytes, default_backend())
+        for ca_bytes in certificate_chain if ca_bytes != certificate_bytes
+    ] or None
+
+    if certificate_chain is None:
+        logger.warning(f"EJBCA returned no issuing CA chain for {country} ({certificateAuthorityName}): the p12 has no CA certificates.")
+
     serial_number=response["serial_number"]
 
     if error_type == "expired":
@@ -3834,7 +3854,7 @@ def wrp_access_certificate_error():
         )
 
     p12=pkcs12.serialize_key_and_certificates(
-        name=tradeName.encode("utf-8"),key=priv_key,cert=certificate, cas=[trustCA],
+        name=tradeName.encode("utf-8"),key=priv_key,cert=certificate, cas=certificate_chain,
         encryption_algorithm=serialization.BestAvailableEncryption(password.encode("utf-8"))
     )
 
