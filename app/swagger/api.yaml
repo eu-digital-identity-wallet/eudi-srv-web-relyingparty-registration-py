@@ -82,6 +82,25 @@ paths:
         `/getpidoid4vp` endpoint to retrieve the authenticated user's
         `hash_pid`.
 
+        ### Polling
+
+        While the Wallet has not yet presented the PID, the endpoint answers
+        **202** (`status: pending`): the client should poll again after a short
+        interval.
+
+        The verifier answers the same way for a presentation that has expired
+        without being presented, so the client must limit polling to the
+        presentation's lifetime (the verifier's `VERIFIER_MAXAGE`) and then
+        start a new flow at `/authentication`.
+
+        | Status | Meaning |
+        |--------|---------|
+        | 200 | The PID was presented. |
+        | 202 | Not yet presented (or expired without being presented): poll again. |
+        | 400 | `presentation_id` is missing. |
+        | 404 | `presentation_id` is unknown or no longer exists at the verifier. |
+        | 502 | The verifier is unreachable, timed out or answered with an error. |
+
         ### Request Parameters
 
         | Parameter | Description |
@@ -112,16 +131,54 @@ paths:
                         type: string
                         example: Success
 
-        "500":
-          description: Error during authorization request
+        "202":
+          description: |
+            The Wallet has not yet presented the PID, or the presentation expired
+            without being presented. Poll again, within the presentation's lifetime.
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  error:
-                    type: string
-                    example: "500"
+                $ref: "#/components/schemas/PresentationPending"
+
+        "400":
+          description: Missing presentation_id
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                status: error
+                code: 400
+                message: Missing presentation_id
+
+        "404":
+          description: Unknown presentation_id, or no longer stored by the verifier
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                status: error
+                code: 404
+                message: Invalid or expired presentation_id
+
+        "502":
+          description: The verifier is unreachable, timed out or answered with an error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                unavailable:
+                  value:
+                    status: error
+                    code: 502
+                    message: Verifier unavailable
+                error:
+                  value:
+                    status: error
+                    code: 502
+                    message: Verifier error
 
   /getpidoid4vp:
     post:
@@ -190,6 +247,48 @@ paths:
                   message:
                     type: string
                     example: Missing presentation_id
+
+        "404":
+          description: Unknown presentation_id, or no longer stored by the verifier
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                status: error
+                code: 404
+                message: Invalid or expired presentation_id
+
+        "409":
+          description: |
+            The Wallet has not yet presented the PID (or the presentation expired
+            without being presented). Wait for `/pid_authorization` to answer 200.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                status: error
+                code: 409
+                message: Presentation not yet submitted
+
+        "502":
+          description: The verifier is unreachable, timed out or answered with an error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              examples:
+                unavailable:
+                  value:
+                    status: error
+                    code: 502
+                    message: Verifier unavailable
+                error:
+                  value:
+                    status: error
+                    code: 502
+                    message: Verifier error
 
   /law/create:
     post:
@@ -4428,6 +4527,19 @@ components:
           type: integer
         message:
           type: string
+
+    PresentationPending:
+      type: object
+      properties:
+        status:
+          type: string
+          example: pending
+        code:
+          type: integer
+          example: 202
+        message:
+          type: string
+          example: The wallet has not yet presented the PID. Poll again later.
 
     WalletRelyingPartyService:
       type: object

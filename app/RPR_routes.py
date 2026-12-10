@@ -328,53 +328,90 @@ def authentication():
 
     return (return_json)
 
+PRESENTATION_PENDING = "pending"
+PRESENTATION_NOT_SUBMITTED = "PresentationNotSubmitted"
+
+
+def get_presentation(presentation_id):
+    """GET the verifier's /ui/presentations/{presentation_id}.
+
+    Returns (body, None) when the wallet has submitted the presentation,
+    (PRESENTATION_PENDING, None) while it has not, and (None, error response)
+    otherwise. The verifier answers 400 PresentationNotSubmitted both while the
+    presentation is pending and after it timed out (VERIFIER_MAXAGE), and 404
+    for an unknown id or one already cleaned up.
+    """
+    url = (
+        "https://" + cfgserv.url_verifier + "/ui/presentations/"
+        + urllib.parse.quote(presentation_id, safe="")
+    )
+    try:
+        response = requests.get(
+            url, headers={"Accept": "application/json"}, timeout=EXTERNAL_HTTP_TIMEOUT
+        )
+    except requests.RequestException as e:
+        logger.error(f"Verifier request to {url} failed: {e!r}")
+        return None, error_invalid("Verifier unavailable", code=502)
+
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+
+    if response.status_code == 200 and isinstance(body, dict):
+        return body, None
+    if (
+        response.status_code == 400
+        and isinstance(body, dict)
+        and body.get("error") == PRESENTATION_NOT_SUBMITTED
+    ):
+        return PRESENTATION_PENDING, None
+    if response.status_code == 404:
+        return None, error_invalid("Invalid or expired presentation_id", code=404)
+
+    excerpt = response.text[:EXTERNAL_BODY_EXCERPT]
+    logger.error(f"Verifier at {url} returned HTTP {response.status_code}: {excerpt!r}")
+    return None, error_invalid("Verifier error", code=502)
+
+
 @rpr.route("/pid_authorization", methods=["GET"])
 def pid_authorization_get():
+    presentation_id = request.args.get("presentation_id")
+    if not presentation_id:
+        return error_invalid("Missing presentation_id")
 
-    presentation_id= request.args.get("presentation_id")
+    presentation, error = get_presentation(presentation_id)
+    if error:
+        return error
+    if presentation == PRESENTATION_PENDING:
+        return {
+            "status": "pending",
+            "code": 202,
+            "message": "The wallet has not yet presented the PID. Poll again later.",
+        }, 202
 
-    url = "https://" + cfgserv.url_verifier+ "/ui/presentations/" + presentation_id + "?nonce=hiCV7lZi5qAeCy7NFzUWSR4iCfSmRb99HfIvCkPaCLc="
-    
-    headers = {
-    'Content-Type': 'application/json',
-    }
+    data = {"message": "Sucess"}
+    return jsonify({"message": data}),200
 
-    response = requests.request("GET", url, headers=headers)
-    if response.status_code != 200:
-        error_msg= str(response.status_code)
-        return jsonify({"error": error_msg}),500
-    else:
-        data = {"message": "Sucess"}
-        return jsonify({"message": data}),200
-            
-    
+
 @rpr.route("/getpidoid4vp", methods=["POST"])
 def getpidoid4vp():
-    if "presentation_id" not in request.args:
-        return {
-            "status": "error",
-            "code": 400,
-            "message": "Missing presentation_id"
-        }, 400
-    else:
-        presentation_id = request.args.get("presentation_id")
-          
-        url = "https://" + cfgserv.url_verifier +"/ui/presentations/" + presentation_id 
-    headers = {
-    'Content-Type': 'application/json',
-    }
+    presentation_id = request.args.get("presentation_id")
+    if not presentation_id:
+        return error_invalid("Missing presentation_id")
 
-    response = requests.request("GET", url, headers=headers)
-    if response.status_code != 200:
-        error_msg= str(response.status_code)
-        return jsonify({"error": error_msg}),400
-    
-    error, error_msg= validate_vp_token(response.json())
+    presentation, error = get_presentation(presentation_id)
+    if error:
+        return error
+    if presentation == PRESENTATION_PENDING:
+        return error_invalid("Presentation not yet submitted", code=409)
+
+    error, error_msg= validate_vp_token(presentation)
     
     if error == True:
         return error_msg
 
-    mdoc_json = cbor2elems(response.json()["vp_token"]["query_0"][0] + "==")
+    mdoc_json = cbor2elems(presentation["vp_token"]["query_0"][0] + "==")
 
     attributesForm={}
 
@@ -3159,7 +3196,8 @@ def wrp_access_certificate():
 
 ## -registration certificate (WRPRC)
 
-# (connect, read) timeout, in seconds, of every outbound request of the certificate routes
+# (connect, read) timeout, in seconds, of the outbound requests of the certificate routes
+# and of the verifier presentation lookups (get_presentation)
 EXTERNAL_HTTP_TIMEOUT = (5, 30)
 
 # Characters of an external service's response body kept in the log
