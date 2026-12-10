@@ -2895,6 +2895,27 @@ def check_intended_use():
     if not identifier:
         return error_response("Missing required fields.", "identifier")
 
+    # claim_path and credential_meta are compared as JSON values, not as text (#55)
+    if claim_path:
+        try:
+            claim_path = json.loads(claim_path)
+        except ValueError:
+            claim_path = None
+        if not isinstance(claim_path, list) or not claim_path:
+            return error_invalid("Invalid 'claim_path'. Expected a non-empty JSON array.")
+    else:
+        claim_path = None
+
+    if credential_meta:
+        try:
+            credential_meta = json.loads(credential_meta)
+        except ValueError:
+            credential_meta = None
+        if not isinstance(credential_meta, dict):
+            return error_invalid("Invalid 'credential_meta'. Expected a JSON object.")
+    else:
+        credential_meta = None
+
     exists = db.check_intended_use(
         identifier,
         claim_path,

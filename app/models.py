@@ -4782,7 +4782,7 @@ def check_intended_use(
         cursor = connection.cursor()
 
         query = """
-            SELECT 1
+            SELECT c.meta, cl.path
             FROM wallet_relying_party wrp
 
             JOIN provider p 
@@ -4822,20 +4822,21 @@ def check_intended_use(
             query += " AND c.format = %s"
             params.append(credential_format)
 
-        if credential_meta:
-            query += " AND c.meta = %s"
-            params.append(credential_meta)
-
-        if claim_path:
-            query += " AND cl.path = %s"
-            params.append(claim_path)
-
-        query += " LIMIT 1"
-
         cursor.execute(query, tuple(params))
-        result = cursor.fetchone()
 
-        return result is not None
+        # meta and path are compared as JSON values, not as text (#55)
+        for meta, path in cursor.fetchall():
+            try:
+                if credential_meta is not None and deserialize_json(meta) != credential_meta:
+                    continue
+                if claim_path is not None and deserialize_json(path) != claim_path:
+                    continue
+            except ValueError as e:
+                logger.debug(f"check_intended_use: skipping row with undecodable meta/path: {e}")
+                continue
+            return True
+
+        return False
 
     except Exception as e:
         logger.error(e)

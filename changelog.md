@@ -11,6 +11,7 @@
 - Requests for Age Verification (`AV`) access certificates failed because `avCertificateProfile` and `avEndEntityProfile` were missing from the EJBCA configuration. They are back, read from `AV_CERTIFICATE_PROFILE` and `AV_END_ENTITY_PROFILE` (defaults: `mDL_Reader_Auth_AgeV_ISO_18013-7`, `IACA_AgeV-mdocReader_ISO-18013-7`).
 - `/wallet_rp/certificate` and `/wallet_rp/certificate_error` crashed with `UnboundLocalError` when the EJBCA Management CA file was missing or invalid. They now answer HTTP 500 with a JSON error, before EJBCA is called.
 - The p12 returned by /wallet_rp/certificate and /wallet_rp/certificate_error now includes the issuing CA chain returned by EJBCA instead of omitting it or including the Management CA (#56).
+- /wrp/check-intended-use compared credential_meta and claim_path as text, so compact or reordered JSON returned false (#55).
 
 ---
 

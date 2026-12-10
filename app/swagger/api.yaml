@@ -4245,9 +4245,10 @@ paths:
 
         - in: query
           name: claim_path
-          description: Path of the claim
+          description: Path of the claim, as a non-empty JSON array. Compared as a JSON value, not as text.
           schema:
             type: string
+          example: '["given_name"]'
 
         - in: query
           name: credential_format
@@ -4257,9 +4258,10 @@ paths:
 
         - in: query
           name: credential_meta
-          description: Metadata of the credential
+          description: Metadata of the credential, as a JSON object. Compared as a JSON value, so whitespace and key order do not matter.
           schema:
             type: string
+          example: '{"vct_values":["urn:eudi:pid:1"]}'
 
         - in: query
           name: intended_use_identifier
@@ -4282,7 +4284,9 @@ paths:
                 example: "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9..."
 
         "400":
-          description: Missing required fields
+          description: |
+            Missing required fields, or `claim_path` / `credential_meta` is not valid
+            JSON of the expected type (a non-empty array / an object).
           content:
             application/json:
               schema:
@@ -4297,6 +4301,19 @@ paths:
                   details:
                     type: string
                     example: identifier
+              examples:
+                invalid_claim_path:
+                  summary: Invalid claim_path
+                  value:
+                    status: error
+                    code: 400
+                    message: Invalid 'claim_path'. Expected a non-empty JSON array.
+                invalid_credential_meta:
+                  summary: Invalid credential_meta
+                  value:
+                    status: error
+                    code: 400
+                    message: Invalid 'credential_meta'. Expected a JSON object.
 
         "500":
           description: Internal server error
