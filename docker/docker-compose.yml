@@ -57,6 +57,9 @@ services:
       # Values required by the endpoint '/pkcs10enroll':
       CERTIFICATE_PROFILE_NAME: 
       END_ENTITY_PROFILE_NAME: 
+      # Optional: profiles with the NCP-n policy for natural persons (#50)
+      NATURAL_PERSON_CERTIFICATE_PROFILE_NAME: 
+      NATURAL_PERSON_END_ENTITY_PROFILE_NAME: 
 
     # local path : container path
     volumes:

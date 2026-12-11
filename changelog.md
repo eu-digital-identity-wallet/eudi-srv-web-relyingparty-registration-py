@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Added
+- Optional `NATURAL_PERSON_CERTIFICATE_PROFILE_NAME` and `NATURAL_PERSON_END_ENTITY_PROFILE_NAME`: EJBCA profiles for the access certificates of natural persons. A natural person's subject has no `organizationName`, so with the legal person policy NCP-l wallets reject it ("Subject DN missing required organizationName"). With these variables set to a profile with the NCP-n policy, natural persons get a consistent certificate. Unset, nothing changes (#50).
+
 ### Changed
 - The `intermediary` object of the WRPRC now uses `name` instead of `sname` for the intermediary's name (EC errata #679). Breaking change for consumers that read `intermediary.sname`.
 - The Management CA environment variable is now `MANAGEMENT_CA` in the code and in `docker/docker-compose.yml` (the code read `managementCA` and the compose file set `MANAGMENT_CA`). Breaking change: deployments must rename the variable.

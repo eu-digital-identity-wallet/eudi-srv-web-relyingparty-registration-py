@@ -43,6 +43,10 @@ class EJBCA_Config:
     # Profiles used for the Age Verification ("AV") country code:
     avCertificateProfile= os.getenv("AV_CERTIFICATE_PROFILE", "mDL_Reader_Auth_AgeV_ISO_18013-7")
     avEndEntityProfile= os.getenv("AV_END_ENTITY_PROFILE", "IACA_AgeV-mdocReader_ISO-18013-7")
+    # Optional profiles for natural persons (NCP-n), see #50. When unset, natural
+    # persons use CERTIFICATE_PROFILE_NAME and END_ENTITY_PROFILE_NAME as before.
+    naturalPersonCertificateProfile= os.getenv("NATURAL_PERSON_CERTIFICATE_PROFILE_NAME") or None
+    naturalPersonEndEntityProfile= os.getenv("NATURAL_PERSON_END_ENTITY_PROFILE_NAME") or None
 
 
     username=os.getenv("EJBCA_USERNAME")
