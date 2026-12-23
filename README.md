@@ -296,6 +296,12 @@ Description: Name of the Certificate Profile defined in the EJBCA application fo
 Variable: `AV_END_ENTITY_PROFILE`<br>
 Description: Name of the End Entity Profile defined in the EJBCA application for Age Verification (`AV`) certificates. Default: `IACA_AgeV-mdocReader_ISO-18013-7`
 
+Variable: `NATURAL_PERSON_CERTIFICATE_PROFILE_NAME`<br>
+Description: Optional. Name of the Certificate Profile defined in the EJBCA application for access certificates of natural persons, with the natural person policy NCP-n (`0.4.0.194118.1.1`). When unset, natural persons get `CERTIFICATE_PROFILE_NAME`.
+
+Variable: `NATURAL_PERSON_END_ENTITY_PROFILE_NAME`<br>
+Description: Optional. Name of the End Entity Profile used with `NATURAL_PERSON_CERTIFICATE_PROFILE_NAME`. When unset, `END_ENTITY_PROFILE_NAME` is used.
+
 
 ## Workflow and Endpoints
 

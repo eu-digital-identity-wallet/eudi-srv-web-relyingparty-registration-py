@@ -88,13 +88,25 @@ def getCertificateAuthorityName( countryCode):
     countries=ejbca.countries
     return countries.get(countryCode, "PID Issuer CA - EU 02")
 
-def getJsonBody(certificateRequest, certificateAuthorityName, countryName):
+def getJsonBody(certificateRequest, certificateAuthorityName, countryName, naturalPerson=False):
 
     if(countryName == "AV"):
         payload = {
             "certificate_request": certificateRequest,
             "certificate_profile_name": ejbca.avCertificateProfile,
             "end_entity_profile_name":ejbca.avEndEntityProfile,
+            "certificate_authority_name": certificateAuthorityName,
+            "username":ejbca.username,
+            "password":ejbca.password,
+            "include_chain": ejbca.includeChain
+        }
+    elif naturalPerson and ejbca.naturalPersonCertificateProfile:
+        # The subject of a natural person has no organizationName: its certificate
+        # needs a natural person policy (NCP-n), not the legal person one (#50).
+        payload = {
+            "certificate_request": certificateRequest,
+            "certificate_profile_name": ejbca.naturalPersonCertificateProfile,
+            "end_entity_profile_name": ejbca.naturalPersonEndEntityProfile or ejbca.endEntityProfileName,
             "certificate_authority_name": certificateAuthorityName,
             "username":ejbca.username,
             "password":ejbca.password,

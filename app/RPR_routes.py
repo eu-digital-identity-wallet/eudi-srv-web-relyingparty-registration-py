@@ -3100,7 +3100,8 @@ def wrp_access_certificate():
 
     certificateRequestString = "-----BEGIN CERTIFICATE REQUEST-----\n"+ base64.b64encode(certificateRequest).decode("utf-8") + "\n"+ "-----END CERTIFICATE REQUEST-----"
     certificateAuthorityName = getCertificateAuthorityName(country)
-    certificateRequestBody = getJsonBody(certificateRequestString, certificateAuthorityName, country)
+    certificateRequestBody = getJsonBody(certificateRequestString, certificateAuthorityName, country,
+                                         naturalPerson=legal_entity[0]["LegalPerson"] is None)
 
     postUrl = "https://" + ejbca.cahost + "/ejbca/ejbca-rest-api/v1" + ejbca.endpoint
 
@@ -3838,7 +3839,8 @@ def wrp_access_certificate_error():
 
     certificateRequestString = "-----BEGIN CERTIFICATE REQUEST-----\n"+ base64.b64encode(certificateRequest).decode("utf-8") + "\n"+ "-----END CERTIFICATE REQUEST-----"
     certificateAuthorityName = getCertificateAuthorityName(country)
-    certificateRequestBody = getJsonBody(certificateRequestString, certificateAuthorityName, country)
+    certificateRequestBody = getJsonBody(certificateRequestString, certificateAuthorityName, country,
+                                         naturalPerson=legal_entity[0]["LegalPerson"] is None)
 
     postUrl = "https://" + ejbca.cahost + "/ejbca/ejbca-rest-api/v1" + ejbca.endpoint
 
